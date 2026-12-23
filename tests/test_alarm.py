@@ -35,10 +35,27 @@ class TestJudge(unittest.TestCase):
         self.assertEqual(verdict["lines"], ["ALARM s DROP: mean 0.74, lowest of last 3 was 0.80"])
 
     def test_exactly_the_margin_is_no_alarm(self) -> None:
-        for latest in (rec(0.75, 0.2), rec(0.75, 0.0)):
-            with self.subTest(latest):
-                verdict = judge("s", [*[rec(0.8, 0.1)] * 3, latest], CFG)
-                self.assertEqual(verdict["status"], "steady")
+        # Counted in answers, each of these moves by the margin and no more. Rounded to four places,
+        # as a run stores them, they move a little further: 0.9688 - 0.9187 is 0.0501.
+        def share(answers: int, of: int) -> float:
+            return round(answers / of, 4)
+
+        for rule, records in (
+            ("DROP", [rec(share(right, 160)) for right in (155, 155, 155, 147)]),
+            ("SLIDE", [rec(share(right, 36)) for right in (29, 27, 31, 25, 31, 25)]),
+            ("WIDER", [rec(0.8, share(split, 160)) for split in (107, 107, 107, 123)]),
+        ):
+            with self.subTest(rule):
+                self.assertEqual(judge("s", records, CFG)["status"], "steady")
+
+    def test_a_little_more_than_the_margin_is_an_alarm(self) -> None:
+        for rule, records in (
+            ("DROP", [*[rec(0.8)] * 3, rec(0.7497)]),
+            ("SLIDE", [rec(0.7), rec(0.9), rec(0.8), rec(0.6997)]),
+            ("WIDER", [*[rec(0.8, 0.1)] * 3, rec(0.8, 0.2003)]),
+        ):
+            with self.subTest(rule):
+                self.assertEqual(judge("s", records, CFG)["alarms"], [rule])
 
     def test_slide_below_the_average_without_breaking_the_floor(self) -> None:
         verdict = judge("s", [rec(1.0), rec(1.0), rec(0.6), rec(0.62)], CFG)
