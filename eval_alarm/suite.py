@@ -1,4 +1,4 @@
-"""Loading a suite folder and fingerprinting the files it covers.
+"""Loading a suite folder.
 
 A suite is a folder:
 
@@ -7,215 +7,164 @@ A suite is a folder:
   cases/<name>/expected.json the scorer and its settings
   results.jsonl              written by `eval-alarm run`, one line per run
 
-Paths inside suite.json resolve against the suite folder, so a suite reads
-the same whatever directory the command is started from.
+Paths inside suite.json resolve against the suite folder, so a suite reads the same whatever
+directory the command is started from.
 """
+
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
-from typing import Any, Dict, List
+from typing import Any, TypedDict
 
-from . import ledger, scorers
+from . import scorers
+from .covers import Covered, fingerprint
+from .settings import DEFAULTS, EPS, AlarmSettings, Settings, SuiteError, checked
+from .strictjson import parse
+
+__all__ = ["DEFAULTS", "Case", "Suite", "SuiteError", "fingerprint", "load", "margin_warnings"]
 
 CASE_PLACEHOLDER = "{{case}}"
-CASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-SKIP_DIRS = {".git", "__pycache__", "node_modules"}
-
-# What a suite gets when suite.json leaves a setting out. runs is 3 so every
-# case is read more than once and the run has a spread to watch; the alarm
-# numbers are explained in the README.
-DEFAULTS: Dict[str, Any] = {
-    "command": None,
-    "model": None,
-    "runs": 3,
-    "timeout": 300,
-    "prompt": None,
-    "covers": None,
-    "alarm": {"window": 5, "min_baseline": 3, "drop_margin": 0.05,
-              "slide_margin": 0.10, "spread_margin": 0.10},
-}
+CASE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-class SuiteError(Exception):
-    """A suite that cannot run as written; the message names the problem."""
+class Case(TypedDict):
+    """One case: the text to send, with the template around it, and how to score the answer."""
+
+    name: str
+    prompt: str
+    expected: dict[str, Any]
 
 
-def _read_json(path: str, what: str) -> Any:
+class Suite(Covered):
+    """A suite as loaded and checked, with its cases in name order."""
+
+    name: str
+    settings: Settings
+    cases: list[Case]
+    warnings: list[str]
+
+
+def _read_json(path: str) -> Any:
     try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except OSError as e:
-        raise SuiteError(f"{what} cannot be read ({e.strerror})") from None
-    except ValueError as e:
-        raise SuiteError(f"{what} is not valid JSON ({e})") from None
+        with open(path, encoding="utf-8") as file:
+            return parse(file.read())
+    except OSError as error:
+        raise SuiteError(f"{path} cannot be read ({error.strerror})") from None
+    except ValueError as error:
+        raise SuiteError(f"{path} is not valid JSON ({error})") from None
 
 
-def _whole(value: Any, low: int) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= low
-
-
-def _settings(raw: Any) -> Dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise ValueError("it is not a JSON object")
-    unknown = sorted(set(raw) - set(DEFAULTS) - {"description"})
-    if unknown:
-        raise ValueError("unknown setting " + ", ".join(unknown))
-    if not isinstance(raw.get("alarm", {}), dict):
-        raise ValueError("alarm must be an object")
-    s = {**DEFAULTS, **raw, "alarm": {**DEFAULTS["alarm"], **raw.get("alarm", {})}}
-    for key in ("command", "model", "prompt"):
-        if s[key] is not None and (not isinstance(s[key], str) or not s[key].strip()):
-            raise ValueError(f"{key} must be a non-empty string")
-    if not _whole(s["runs"], 1):
-        raise ValueError("runs must be a whole number, 1 or more")
-    if not _whole(s["timeout"], 1):
-        raise ValueError("timeout must be a whole number of seconds")
-    covers = s["covers"]
-    if covers is not None and (not isinstance(covers, list)
-                               or not all(isinstance(c, str) and c for c in covers)):
-        raise ValueError("covers must be a list of paths")
-    a = s["alarm"]
-    if set(a) != set(DEFAULTS["alarm"]):
-        raise ValueError("unknown alarm setting " + ", ".join(sorted(set(a) - set(DEFAULTS["alarm"]))))
-    if not _whole(a["window"], 1) or not _whole(a["min_baseline"], 1) or a["min_baseline"] > a["window"]:
-        raise ValueError("alarm window and min_baseline must be whole numbers, min_baseline not above window")
-    for key in ("drop_margin", "slide_margin", "spread_margin"):
-        if isinstance(a[key], bool) or not isinstance(a[key], (int, float)) or not 0 <= a[key] <= 1:
-            raise ValueError(f"alarm {key} must be a number from 0 to 1")
-    return s
-
-
-def load(folder: str) -> Dict[str, Any]:
-    """The suite as a dict: its settings, its cases (prompt text and expected
-    answer, in name order) and the absolute paths it covers."""
-    folder = os.path.normpath(folder)
-    name = os.path.basename(os.path.abspath(folder))
-    if not os.path.isdir(folder):
-        raise SuiteError(f"suite {folder} is not a folder")
-    config = os.path.join(folder, "suite.json")
-    raw = _read_json(config, config) if os.path.exists(config) else {}
+def _read_text(path: str, unreadable: str, garbled: str) -> str:
+    """Read a UTF-8 file; the two messages say what is wrong when it cannot be read as one."""
     try:
-        settings = _settings(raw)
-    except ValueError as e:
-        raise SuiteError(f"{config}: {e}") from None
+        with open(path, encoding="utf-8") as file:
+            return file.read()
+    except OSError:
+        raise SuiteError(unreadable) from None
+    except UnicodeDecodeError:
+        raise SuiteError(garbled) from None
 
-    template = None
-    if settings["prompt"]:
-        path = os.path.join(folder, settings["prompt"])
-        try:
-            with open(path, encoding="utf-8") as f:
-                template = f.read()
-        except OSError:
-            raise SuiteError(f"{config}: prompt {settings['prompt']} cannot be read") from None
-        except UnicodeDecodeError:
-            raise SuiteError(f"{config}: prompt {settings['prompt']} is not UTF-8 text") from None
-        if CASE_PLACEHOLDER not in template:
-            # Without the placeholder every case would send the same text and
-            # the cases would silently stop being tested.
-            raise SuiteError(f"{config}: prompt {settings['prompt']} has no {CASE_PLACEHOLDER} placeholder")
+
+def _settings(config: str) -> Settings:
+    # A link to a file that is gone still counts as a suite.json, one that cannot be read.
+    given = _read_json(config) if os.path.lexists(config) else {}
+    try:
+        return checked(given)
+    except ValueError as error:
+        raise SuiteError(f"{config}: {error}") from None
+
+
+def _template(folder: str, prompt: str) -> str:
+    """Read the template that goes around every case.
+
+    One without the placeholder would send the same text for every case, and the cases would
+    silently stop being tested.
+    """
+    named = f"{os.path.join(folder, 'suite.json')}: prompt {prompt}"
+    path = os.path.join(folder, prompt)
+    template = _read_text(path, f"{named} cannot be read", f"{named} is not UTF-8 text")
+    if CASE_PLACEHOLDER not in template:
+        raise SuiteError(f"{named} has no {CASE_PLACEHOLDER} placeholder")
+    return template
+
+
+def _case(folder: str, name: str, template: str) -> Case:
+    if not CASE_NAME.fullmatch(name):
+        raise SuiteError(f"case folder {folder} needs a plain name (letters, digits, . _ -)")
+    text = _read_text(
+        os.path.join(folder, "prompt.md"),
+        f"case {folder} has no readable prompt.md",
+        f"case {folder}: prompt.md is not UTF-8 text",
+    )
+    path = os.path.join(folder, "expected.json")
+    expected = _read_json(path)
+    try:
+        scorers.validate(expected)
+    except ValueError as error:
+        raise SuiteError(f"{path}: {error}") from None
+    return {"name": name, "prompt": template.replace(CASE_PLACEHOLDER, text), "expected": expected}
+
+
+def _cases(folder: str, template: str) -> list[Case]:
+    parent = os.path.join(folder, "cases")
+    entries = sorted(os.listdir(parent)) if os.path.isdir(parent) else []
+    folders = [(os.path.join(parent, name), name) for name in entries]
+    cases = [_case(path, name, template) for path, name in folders if os.path.isdir(path)]
+    if not cases:
+        raise SuiteError(f"suite {folder} has no cases (expected {parent}/<name>/)")
+    return cases
+
+
+def _covers(folder: str, settings: Settings) -> list[str]:
+    """List what the suite covers: what it names, else its template, and always its own files.
+
+    The cases and the settings are part of what a score means, so an edit to either calls for a
+    re-score, whatever else is covered.
+    """
     covers = settings["covers"]
     if covers is None:
         covers = [settings["prompt"]] if settings["prompt"] else []
-    # The cases and the settings are part of what a score means, so an edit
-    # to either always calls for a re-score, whatever else is covered.
-    covers = covers + [own for own in ("cases", "suite.json")
-                       if own not in covers and os.path.exists(os.path.join(folder, own))]
-
-    cases_dir = os.path.join(folder, "cases")
-    names = sorted(n for n in os.listdir(cases_dir)
-                   if os.path.isdir(os.path.join(cases_dir, n))) if os.path.isdir(cases_dir) else []
-    if not names:
-        raise SuiteError(f"suite {folder} has no cases (expected {cases_dir}/<name>/)")
-    cases = []
-    for case in names:
-        where = os.path.join(cases_dir, case)
-        if not CASE_NAME.match(case):
-            raise SuiteError(f"case folder {where} needs a plain name (letters, digits, . _ -)")
-        try:
-            with open(os.path.join(where, "prompt.md"), encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            raise SuiteError(f"case {where} has no readable prompt.md") from None
-        except UnicodeDecodeError:
-            raise SuiteError(f"case {where}: prompt.md is not UTF-8 text") from None
-        expected = _read_json(os.path.join(where, "expected.json"), f"{where}/expected.json")
-        try:
-            scorers.validate(expected)
-        except ValueError as e:
-            raise SuiteError(f"{where}/expected.json: {e}") from None
-        prompt = template.replace(CASE_PLACEHOLDER, text) if template is not None else text
-        cases.append({"name": case, "prompt": prompt, "expected": expected})
-
-    return {"name": name, "dir": folder, "settings": settings, "cases": cases, "covers": covers,
-            "warnings": margin_warnings(name, settings, len(cases))}
+    own = [name for name in ("cases", "suite.json") if os.path.exists(os.path.join(folder, name))]
+    return covers + [name for name in own if name not in covers]
 
 
-def margin_warnings(name: str, settings: Dict[str, Any], cases: int) -> List[str]:
-    """One line per margin finer than a single answer. One wrong answer
-    moves the mean by 1/(cases x runs) and, read more than once, moves its
-    case's spread by up to 1, which is 1/cases of the suite's spread. A
-    margin below that lets one unlucky answer raise the alarm."""
-    a, answers = settings["alarm"], cases * settings["runs"]
-    weights = [("drop_margin", "DROP", "one answer's weight on the mean", answers),
-               ("slide_margin", "SLIDE", "one answer's weight on the mean", answers)]
-    if settings["runs"] > 1:
-        weights.append(("spread_margin", "WIDER", "one case's weight on the spread", cases))
-    return [f"{name}: {key} {a[key]:.2f} is below {what} (1/{n} = {1 / n:.2f}), "
-            f"so one wrong answer can raise {rule}"
-            for key, rule, what, n in weights if a[key] < 1 / n - 1e-9]
+def load(folder: str) -> Suite:
+    """Read a suite folder; SuiteError names the first thing in it that cannot be used."""
+    folder = os.path.normpath(folder)
+    if not os.path.isdir(folder):
+        raise SuiteError(f"suite {folder} is not a folder")
+    name = os.path.basename(os.path.abspath(folder))
+    settings = _settings(os.path.join(folder, "suite.json"))
+    prompt = settings["prompt"]
+    cases = _cases(folder, _template(folder, prompt) if prompt else CASE_PLACEHOLDER)
+    return {
+        "name": name,
+        "dir": folder,
+        "settings": settings,
+        "cases": cases,
+        "covers": _covers(folder, settings),
+        "warnings": margin_warnings(name, settings["alarm"], len(cases), settings["runs"]),
+    }
 
 
-def _files(folder: str, rel: str) -> List[tuple]:
-    """(path as recorded, absolute path) for every file under rel. A folder
-    expands to its files; the recorded path keeps the user's spelling plus
-    the file's place inside it, always with forward slashes."""
-    target = os.path.join(folder, rel)
-    if os.path.isfile(target):
-        return [(rel.replace(os.sep, "/"), target)]
-    if not os.path.isdir(target):
-        return []
-    found, seen = [], set()
-    # Linked folders are followed, since a skill often links shared files in
-    # and an edit there changes what the model sees. A folder already walked
-    # (by its real path) is not entered again, so a link to a parent ends.
-    for root, dirs, files in os.walk(target, followlinks=True):
-        real = os.path.realpath(root)
-        if real in seen:
-            dirs[:] = []
-            continue
-        seen.add(real)
-        # Hidden names are editor, OS and tool droppings (.DS_Store, swap
-        # files); a fresh checkout lacks them, so they must not count.
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
-        for f in sorted(f for f in files if not f.startswith(".")):
-            full = os.path.join(root, f)
-            inner = os.path.relpath(full, target).replace(os.sep, "/")
-            found.append((rel.rstrip("/\\").replace(os.sep, "/") + "/" + inner, full))
-    return found
+def margin_warnings(name: str, alarm: AlarmSettings, cases: int, runs: int) -> list[str]:
+    """Warn of every margin finer than one answer, which lets one unlucky answer raise the alarm.
 
-
-def fingerprint(suite: Dict[str, Any], strict: bool = True) -> Dict[str, str]:
-    """{recorded path: sha256 of its bytes} for every file the suite covers.
-    strict refuses a covers entry that names nothing, which is right before a
-    run (a typo would fingerprint nothing) and wrong for verify, where a
-    deleted file is a change to report."""
-    # The tool's own output changes on every run, so a suite inside a folder
-    # it covers would never verify: its results and the state folder (budget
-    # and saved answers) stay out of the fingerprint.
-    results = os.path.realpath(os.path.join(suite["dir"], "results.jsonl"))
-    state = os.path.realpath(ledger.state_dir()) + os.sep
-    prints = {}
-    for rel in suite["covers"]:
-        files = [(recorded, full) for recorded, full in _files(suite["dir"], rel)
-                 if os.path.realpath(full) != results and not os.path.realpath(full).startswith(state)]
-        if not files and strict:
-            raise SuiteError(f"suite {suite['dir']}: covers names {rel}, which does not exist")
-        for recorded, full in files:
-            if os.path.islink(full) and not os.path.exists(full):
-                raise SuiteError(f"{full} is a link to {os.readlink(full)}, which does not exist")
-            with open(full, "rb") as f:
-                prints[recorded] = hashlib.sha256(f.read()).hexdigest()
-    return prints
+    One wrong answer moves the mean by 1/(cases x runs). When each case is read more than once, it
+    also moves the spread of its case by up to 1, which is 1/cases of the suite's spread.
+    """
+    answer = ("one answer's weight on the mean", cases * runs)
+    case = ("one case's weight on the spread", cases)
+    margins = [
+        ("drop_margin", alarm["drop_margin"], "DROP", *answer),
+        ("slide_margin", alarm["slide_margin"], "SLIDE", *answer),
+    ]
+    if runs > 1:
+        margins.append(("spread_margin", alarm["spread_margin"], "WIDER", *case))
+    return [
+        f"{name}: {key} {margin:.2f} is below {weight} (1/{n} = {1 / n:.2f}), "
+        f"so one wrong answer can raise {rule}"
+        for key, margin, rule, weight, n in margins
+        if margin < 1 / n - EPS
+    ]

@@ -2,6 +2,40 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Type hints ship with the package (`py.typed`).
+- A closed terminal stops the model call in flight and exits 129. Before, the model kept running. A run started with `nohup` goes on.
+
+### Changed
+
+- `NaN` and `Infinity` are not JSON: an answer that holds one scores 0 under the `json` scorer, and `suite.json` and `expected.json` may not hold one.
+- `expected.json` may hold only what its scorer reads, and a `description`, as `suite.json` already does. A misspelled key used to be ignored: with `field` for `fields`, any JSON answer scored 1.
+- A fenced JSON answer with Windows line ends is unwrapped like any other.
+- A line of `results.jsonl` whose mean or spread is not a number from 0 to 1, or whose `failed` is not a count, is skipped and reported as unreadable.
+- `timeout` is at most 2147483 seconds, the longest wait the system takes. A longer one used to stop the run with a traceback after its calls were reserved.
+- A usage error is one line on stderr, as every other error is.
+- Control characters in names and in the model's messages are shown as escapes.
+
+### Fixed
+
+- Two runs started at the same moment could both pass the budget check, because the lock was let go before the reservation reached the file.
+- Calls dated by a clock that was behind count against the budget when they come after a call of this week.
+- A run whose results could not be recorded is refused before any call. Before, it was refused after all of them.
+- A run goes on and is recorded when its output is closed (`| head`) or cannot show a character. Before, it stopped part way and was lost.
+- A covered folder that cannot be opened is an error. Before, it was skipped and `verify` passed.
+- Two suites that cover the folder they share no longer make each other stale with every run.
+- A suite named twice in one command keeps the answers of both runs.
+- A model that leaves a process of its own behind no longer holds the run up after a timeout.
+- A named pipe in a covered folder no longer hangs the command.
+- A covered folder with no file in it is refused as empty. Before, the message said that it did not exist.
+- A case folder whose name ends in a newline is refused, as the rule for names says.
+- A `suite.json` that is a link to a missing file is an error. Before, the defaults were used.
+- A `scorer` or a `shape` type that is a list or an object, JSON nested too deeply, a pattern too large to compile, a blank `--cmd` and a command holding a NUL byte are reported in one line or scored. Before, each ended in a traceback.
+- The re-score command that `verify` prints can be pasted when the path has a space in it.
+
 ## [0.1.0] - 2026-10-02
 
 ### Added

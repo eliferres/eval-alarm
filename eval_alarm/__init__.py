@@ -1,7 +1,14 @@
-"""Regression alarms for prompts, skills and agent instructions."""
+"""eval-alarm: regression alarms for prompts, skills and agent instructions.
 
-__version__ = "0.1.0"
+A suite is a folder of cases. `run` sends every case to a model command several times, scores each
+answer with a deterministic check and appends the result to the suite's own history. `check` raises
+an alarm when the latest run falls below that history, and `verify` fails when a file the suite
+covers has changed since the last run that was scored.
+"""
 
-from .cli import main  # noqa: E402  after __version__, which cli imports
+from __future__ import annotations
 
-__all__ = ["main", "__version__"]
+from .cli import main
+from .version import __version__
+
+__all__ = ["__version__", "main"]

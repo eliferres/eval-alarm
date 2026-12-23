@@ -21,5 +21,8 @@ eval-alarm = "eval_alarm:main"
 [tool.setuptools]
 packages = ["eval_alarm"]
 
+[tool.setuptools.package-data]
+eval_alarm = ["py.typed"]
+
 [tool.setuptools.dynamic]
-version = { attr = "eval_alarm.__version__" }
+version = { attr = "eval_alarm.version.__version__" }
