@@ -46,19 +46,19 @@ def _names(folder: str) -> tuple[set[str], set[str]]:
     return files, folders - SKIPPED_FOLDERS
 
 
-def _walk(name: str, folder: str, walked: dict[str, str], linked: bool = False) -> Iterator[Found]:
+def _walk(name: str, folder: str, walked: dict[str, str]) -> Iterator[Found]:
     """Yield what a folder holds, each folder's own files first, in name order.
 
     Linked folders are followed, since a skill often links shared files in and an edit there changes
     what the model sees. No folder is walked twice, so folders that link to each other come to an
-    end. When a link leads to one again, the folder itself is yielded: that way to it can appear, go
-    or lead elsewhere. A link back up to a folder that it is in shows nothing new, and is left out.
-    A folder that cannot be opened raises OSError: an edit inside it would otherwise pass unseen.
+    end. A second way to one is yielded as a folder, for it can appear, go or lead elsewhere. A link
+    back up to a folder that it is in shows nothing new, and is left out. A folder that cannot be
+    opened raises OSError: an edit inside it would otherwise pass unseen.
     """
     real = os.path.realpath(folder)
     if real in walked:
         place = os.path.realpath(os.path.dirname(folder))
-        if linked and not f"{place}{os.sep}".startswith(f"{real}{os.sep}"):
+        if not f"{place}{os.sep}".startswith(f"{real}{os.sep}"):
             yield Found(name, folder, walked[real])
         return
     walked[real] = name
@@ -66,8 +66,7 @@ def _walk(name: str, folder: str, walked: dict[str, str], linked: bool = False) 
     for each in sorted(files):
         yield Found(f"{name}/{each}", os.path.join(folder, each))
     for each in sorted(folders):
-        path = os.path.join(folder, each)
-        yield from _walk(f"{name}/{each}", path, walked, linked or os.path.islink(path))
+        yield from _walk(f"{name}/{each}", os.path.join(folder, each), walked)
 
 
 def _found(suite: Covered, entry: str) -> Iterator[Found]:

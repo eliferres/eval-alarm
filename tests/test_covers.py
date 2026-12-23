@@ -167,9 +167,19 @@ class TestFingerprint(FolderCase):
         prints = fingerprint({"dir": str(self.root), "covers": ["web"]})
         self.assertEqual(len([path for path in prints if path.endswith("a.md")]), 9)
 
-    def test_a_folder_that_a_link_led_to_first_is_not_listed_twice(self) -> None:
+    def test_a_folder_that_a_link_led_to_first_counts_under_its_own_name_too(self) -> None:
         (self.skill / "a").symlink_to(self.skill / "refs")
-        self.assertEqual(self.outside(), ["../skill/SKILL.md", "../skill/a/a.md", "../notes.md"])
+        paths = ["../skill/SKILL.md", "../skill/a/a.md", "../skill/refs", "../notes.md"]
+        self.assertEqual(self.outside(), paths)
+
+    def test_a_folder_renamed_together_with_the_link_to_it_is_a_change(self) -> None:
+        shared = write(self.skill / "shared" / "tone.md", "calm").parent
+        link = self.skill / "email"
+        link.symlink_to("shared")
+        before = self.prints()
+        link.unlink()
+        link.symlink_to(shared.rename(self.skill / "tone").name)
+        self.assertEqual(before.keys() ^ self.prints().keys(), {"../skill/shared", "../skill/tone"})
 
     def test_a_link_back_to_its_own_parent_does_not_loop(self) -> None:
         before = self.outside()
