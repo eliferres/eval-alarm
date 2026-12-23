@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Iterator
-from typing import NoReturn, TypedDict
+from typing import TypedDict
 
 from . import ledger
 from .settings import SuiteError
@@ -20,32 +20,42 @@ class Covered(TypedDict):
     covers: list[str]
 
 
-def _raise(error: OSError) -> NoReturn:
-    raise error
+def _names(folder: str) -> tuple[set[str], set[str]]:
+    """Name the files and the folders in a folder that count.
+
+    Hidden names are what editors, tools and the system leave behind (.DS_Store, swap files). A
+    fresh checkout lacks them, so they must not count. Nor does the history of a suite, which its
+    next run changes.
+    """
+    names = {name for name in os.listdir(folder) if name[0] != "."}
+    folders = {name for name in names if os.path.isdir(os.path.join(folder, name))}
+    files = names - folders
+    if "cases" in folders:
+        files.discard("results.jsonl")
+    return files, folders - SKIPPED_FOLDERS
 
 
-def _walk(top: str) -> Iterator[str]:
-    """Yield the path of every file under a folder, in name order.
+def _walk(folder: str, walked: set[str], above: tuple[str, ...] = ()) -> list[str]:
+    """List every file under a folder, each folder's own files first, in name order.
 
     Linked folders are followed, since a skill often links shared files in and an edit there changes
-    what the model sees. A folder that cannot be opened stops the walk: an edit inside it would
-    otherwise pass unseen.
+    what the model sees. No folder is walked twice, so a link can lead to nothing but files that are
+    listed already. It is then listed itself, for it can appear or disappear like a file. A folder
+    that cannot be opened raises OSError: an edit inside it would otherwise pass unseen.
     """
-    seen = set()
-    for folder, folders, files in os.walk(top, onerror=_raise, followlinks=True):
-        real = os.path.realpath(folder)
-        if real in seen:  # a link back to a folder that is already walked
-            folders.clear()
-            continue
-        seen.add(real)
-        if "cases" in folders and "results.jsonl" in files:
-            files.remove("results.jsonl")  # a suite's history, which its next run changes
-        # Hidden names are what editors, tools and the system leave behind (.DS_Store, swap files).
-        # A fresh checkout lacks them, so they must not count.
-        folders[:] = sorted(
-            name for name in folders if name[0] != "." and name not in SKIPPED_FOLDERS
-        )
-        yield from (os.path.join(folder, name) for name in sorted(files) if name[0] != ".")
+    real = os.path.realpath(folder)
+    if real in above:  # a link back to a folder that it is inside of
+        return []
+    paths = []
+    if real not in walked:
+        walked.add(real)
+        files, folders = _names(folder)
+        paths = [os.path.join(folder, name) for name in sorted(files)]
+        for name in sorted(folders):
+            paths += _walk(os.path.join(folder, name), walked, (*above, real))
+    if above and not paths and os.path.islink(folder):
+        return [folder]
+    return paths
 
 
 def _files(suite: Covered, entry: str) -> Iterator[tuple[str, str]]:
@@ -54,13 +64,15 @@ def _files(suite: Covered, entry: str) -> Iterator[tuple[str, str]]:
     if os.path.isfile(target):
         yield entry, target
     elif os.path.isdir(target):
-        for path in _walk(target):
+        for path in _walk(target, set()):
             yield f"{entry.rstrip('/')}/{os.path.relpath(path, target)}", path
 
 
 def _sha256(path: str) -> str:
     if not os.path.exists(path):
         raise SuiteError(f"{path} is a link to {os.readlink(path)}, which does not exist")
+    if os.path.isdir(path):  # a link that adds no file, known by where it points
+        return hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         while chunk := file.read(1 << 20):
@@ -80,10 +92,10 @@ def fingerprint(suite: Covered, strict: bool = True) -> dict[str, str]:
     state = os.path.realpath(ledger.state_dir()) + os.sep
 
     def counts(path: str) -> bool:
-        if os.path.exists(path) and not os.path.isfile(path):
+        if os.path.exists(path) and not (os.path.isfile(path) or os.path.isdir(path)):
             return False  # a pipe or a socket holds no text, and opening one can wait forever
         real = os.path.realpath(path)
-        return real != results and not real.startswith(state)
+        return real != results and not f"{real}{os.sep}".startswith(state)
 
     prints: dict[str, str] = {}
     for entry in suite["covers"]:

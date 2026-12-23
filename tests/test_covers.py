@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
+import re
 import unittest
 from pathlib import Path
 
@@ -104,10 +106,59 @@ class TestFingerprint(FolderCase):
         write(self.root / "shared" / "tone.md", "brisk")
         self.assertNotEqual(self.prints(), before)
 
+    def test_a_second_link_to_a_folder_is_covered_as_a_link(self) -> None:
+        for name in ("calm", "brisk"):
+            write(self.root / name / "tone.md", name)
+            (self.skill / name).symlink_to(self.root / name)
+        before = self.prints()
+        again = self.skill / "z"
+        again.symlink_to("../calm")
+        added = self.prints()
+        self.assertEqual(added.keys() - before.keys(), {"../skill/z"})
+        again.unlink()
+        again.symlink_to("../brisk")
+        self.assertNotEqual(self.prints()["../skill/z"], added["../skill/z"])
+        again.unlink()
+        self.assertEqual(self.prints(), before)
+
+    def test_a_link_to_a_folder_with_nothing_new_in_it_is_covered_as_a_link(self) -> None:
+        library = write(self.root / "library" / "tone" / "a.md", "calm").parent.parent
+        (self.skill / "tone").symlink_to(library / "tone")
+        before = self.prints()
+        (self.skill / "whole").symlink_to(library)
+        self.assertEqual(self.prints().keys() - before.keys(), {"../skill/whole"})
+
+    def test_a_link_to_the_state_folder_is_left_out(self) -> None:
+        before = self.prints()
+        (self.skill / "log").symlink_to(self.state)
+        self.state.mkdir()
+        self.assertEqual(self.prints(), before)
+        write(self.state / "budget.jsonl", "{}\n")
+        self.assertEqual(self.prints(), before)
+
+    def test_a_folder_is_walked_once_however_many_ways_lead_to_it(self) -> None:
+        folders = [self.root / "web" / str(n) for n in range(9)]
+        for folder, other in itertools.permutations(folders, 2):  # over 300,000 ways through them
+            write(folder / "a.md", "x")
+            (folder / other.name).symlink_to(other)
+        prints = fingerprint({"dir": str(self.root), "covers": ["web"]})
+        self.assertEqual(len([path for path in prints if path.endswith("a.md")]), 9)
+
+    def test_a_folder_that_a_link_led_to_first_is_not_listed_twice(self) -> None:
+        (self.skill / "a").symlink_to(self.skill / "refs")
+        self.assertEqual(self.outside(), ["../skill/SKILL.md", "../skill/a/a.md", "../notes.md"])
+
     def test_a_link_back_to_its_own_parent_does_not_loop(self) -> None:
         before = self.outside()
         (self.skill / "refs" / "up").symlink_to(self.skill)
         self.assertEqual(self.outside(), before)
+
+    def test_folders_that_link_to_each_other_do_not_loop(self) -> None:
+        write(self.root / "shared" / "tone.md", "calm")
+        (self.skill / "shared").symlink_to(self.root / "shared")
+        (self.root / "shared" / "skill").symlink_to(self.skill)
+        paths = ["../skill/SKILL.md", "../skill/refs/a.md", "../skill/shared/tone.md"]
+        self.assertEqual(self.outside(), [*paths, "../notes.md"])
 
     def test_a_folder_that_cannot_be_opened_is_an_error(self) -> None:
         locked = self.skill / "private"
@@ -135,9 +186,12 @@ class TestFingerprint(FolderCase):
 
     def test_a_covered_folder_with_no_file_in_it_is_refused_before_a_run(self) -> None:
         (self.root / "empty").mkdir()
-        suite = load(make_suite(self.root, settings={"covers": ["../empty"]}))
-        with self.assertRaisesRegex(SuiteError, r"\.\./empty, which holds no file to compare"):
-            fingerprint(suite)
+        (self.root / "link").symlink_to(self.root / "empty")
+        for entry in ("../empty", "../link"):
+            suite = load(make_suite(self.root, settings={"covers": [entry]}))
+            words = f"covers names {entry}, which holds no file to compare"
+            with self.subTest(entry), self.assertRaisesRegex(SuiteError, re.escape(words)):
+                fingerprint(suite)
 
 
 if __name__ == "__main__":
