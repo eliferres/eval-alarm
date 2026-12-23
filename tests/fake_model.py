@@ -9,6 +9,8 @@ see what was sent. Some answers act instead of printing:
   !hang       writes its process id to FAKE_ANSWERS + ".pid" and sleeps past any test's timeout
   !stray      as !hang, after it prints "partial" and starts a process that leaves its group but
               keeps the pipes open
+  !parent     as !hang, after it starts a process in its own group, whose id goes to
+              FAKE_ANSWERS + ".child"
 """
 
 import json
@@ -41,7 +43,10 @@ def main() -> None:
     if answer == "!stray":
         print("partial", flush=True)
         subprocess.Popen(["sleep", "8"], start_new_session=True)
-    if answer in ("!hang", "!stray"):
+    if answer == "!parent":
+        child = subprocess.Popen(["sleep", "30"])
+        Path(f"{answers}.child").write_text(str(child.pid), encoding="utf-8")
+    if answer in ("!hang", "!stray", "!parent"):
         Path(f"{answers}.pid").write_text(str(os.getpid()), encoding="utf-8")
         time.sleep(30)
     print(answer)

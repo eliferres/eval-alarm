@@ -291,6 +291,11 @@ class TestBudget(RunnerCase):
         with self.assertRaises(ledger.OverBudget):
             self.run_suites(make_suite(self.root), budget=3)
         self.assertFalse((self.state / "answers").exists())
+
+    def test_nothing_is_spent_on_a_suite_with_a_misspelled_cover(self) -> None:
+        folder = make_suite(self.root, settings={"covers": ["../skil"]})
+        with self.assertRaisesRegex(SuiteError, r"covers names \.\./skil, which does not exist"):
+            self.run_suites(folder)
         self.assertEqual(self.reserved(), [])
 
 
@@ -322,8 +327,13 @@ class TestResolve(FolderCase):
 
     def test_the_models_name_stays_one_word(self) -> None:
         suite = load(make_suite(self.root))
-        argv = runner.resolve(suite, "ask 'my {model}'", "large one", None)["argv"]
-        self.assertEqual(argv, ["ask", "my large one"])
+        for command, model, words in (
+            ("ask {model} now", "large one", ["ask", "large one", "now"]),
+            ("ask 'my {model}'", "large one", ["ask", "my large one"]),
+            ("ask --model={model}", "sam's own", ["ask", "--model=sam's own"]),
+        ):
+            with self.subTest(command):
+                self.assertEqual(runner.resolve(suite, command, model, None)["argv"], words)
 
 
 if __name__ == "__main__":

@@ -59,6 +59,10 @@ class TestCallModel(FolderCase):
         self.assertEqual(self.ask("!hang", timeout=1), ("", "timed out after 1s"))
         self.assertTrue(Path(f"{self.answers}.pid").exists())
 
+    def test_a_model_that_hangs_takes_its_own_children_with_it(self) -> None:
+        self.assertEqual(self.ask("!parent", timeout=1), ("", "timed out after 1s"))
+        self.assert_dies(self.pid("child"))
+
     def test_a_stop_while_the_model_starts_is_held_until_it_can_be_killed(self) -> None:
         started, start = [], subprocess.Popen
 
