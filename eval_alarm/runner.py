@@ -19,7 +19,7 @@ from typing import NamedTuple, TypedDict
 from . import ledger, scorers
 from .model import call_model
 from .settings import Settings
-from .suite import Case, Suite, SuiteError, fingerprint
+from .suite import Case, Suite, SuiteError, fingerprint, load
 
 Say = Callable[[str], None]
 
@@ -68,7 +68,7 @@ class Plan(NamedTuple):
 
     suite: Suite
     settings: RunSettings
-    covers: dict[str, str]  # taken before any call, so it names the version that is scored
+    covers: dict[str, str]
 
     @property
     def need(self) -> int:
@@ -113,10 +113,17 @@ def resolve(suite: Suite, command: str | None, model: str | None, runs: int | No
 
 
 def _plan(suite: Suite, overrides: Overrides) -> Plan:
+    """Read a suite once more, after its files are hashed.
+
+    An edit saved while a run starts is then either sent to the model or seen as a change. In the
+    other order the fingerprint could vouch for a text that was never sent.
+    """
+    covers = fingerprint(suite)
+    suite = load(suite["dir"])
     settings = resolve(
         suite, overrides.get("command"), overrides.get("model"), overrides.get("runs")
     )
-    return Plan(suite, settings, fingerprint(suite))
+    return Plan(suite, settings, covers)
 
 
 def _answers_folder(suite: Suite, started: datetime) -> Path:

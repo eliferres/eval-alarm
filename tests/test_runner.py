@@ -6,10 +6,12 @@ import sys
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from helpers import FAKE_MODEL, NOW, FolderCase, make_suite, write
 
 from eval_alarm import ledger, runner
+from eval_alarm.alarm import usable, verify
 from eval_alarm.suite import Suite, SuiteError, load
 
 
@@ -150,6 +152,40 @@ class TestRun(RunnerCase):
         suite: Suite = {**load(make_suite(self.root)), "dir": where}
         made = runner._answers_folder(suite, NOW)
         self.assertRegex(made.parent.name, r"^sentiment-[0-9a-f]{8}$")
+
+
+class TestAnEditDuringTheStart(RunnerCase):
+    """An edit saved while a run starts was sent to the model, or shows as a change."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.folder = make_suite(self.root)
+        self.prompt = Path(self.folder, "cases", "praise", "prompt.md")
+        self.answer("positive", "negative")
+
+    def edit(self) -> None:
+        write(self.prompt, "I like it")
+
+    def status(self) -> str:
+        """What verify says after the run."""
+        rows = ledger.read_results(ledger.results_path(self.folder)).rows
+        return verify(load(self.folder), usable(rows))["status"]
+
+    def test_between_the_first_reading_and_the_fingerprint(self) -> None:
+        suite = load(self.folder)
+        self.edit()
+        with mock.patch(f"{__name__}.load", return_value=suite):
+            self.run_suites(self.folder, runs=1)
+        self.assertEqual((self.asked()[0]["prompt"], self.status()), ("I like it", "current"))
+
+    def test_between_the_fingerprint_and_the_last_reading(self) -> None:
+        def edited(folder: str) -> Suite:
+            self.edit()
+            return load(folder)
+
+        with mock.patch.object(runner, "load", edited):
+            self.run_suites(self.folder, runs=1)
+        self.assertEqual((self.asked()[0]["prompt"], self.status()), ("I like it", "stale"))
 
 
 class TestBudget(RunnerCase):
