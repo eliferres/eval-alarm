@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
+- A case is sent with the line ends that its file has. Before, Windows line ends became plain ones.
+- A case may not be called `node_modules`, since no folder of that name is covered. Before, `verify` passed an edit to it.
 - `NaN` and `Infinity` are not JSON: an answer that holds one scores 0 under the `json` scorer, and `suite.json` and `expected.json` may not hold one.
 - `expected.json` may hold only what its scorer reads, and a `description`, as `suite.json` already does. A misspelled key used to be ignored: with `field` for `fields`, any JSON answer scored 1.
 - A fenced JSON answer with Windows line ends is unwrapped like any other.
@@ -24,16 +26,24 @@ All notable changes to this project are documented in this file. The format is b
 - Two runs started at the same moment could both pass the budget check, because the lock was let go before the reservation reached the file.
 - Calls dated by a clock that was behind count against the budget when they come after a call of this week.
 - A run whose results could not be recorded is refused before any call. Before, it was refused after all of them.
+- A run with no place for its answers uses no budget. Before, its calls were counted and none was made.
+- An answer that cannot be saved is a warning, and the run goes on. Before, the run stopped there and was lost.
+- A record that `results.jsonl` cannot take is shown whole in the error. Before, it was lost, and a part of it could stay in the file.
 - A run goes on and is recorded when its output is closed (`| head`) or cannot show a character. Before, it stopped part way and was lost.
 - A covered folder that cannot be opened is an error. Before, it was skipped and `verify` passed.
+- An edit saved while a run starts is sent to the model or reported by `verify`. Before, it could be neither.
+- `verify` notices when a second link to a covered folder appears or goes. A suite with such a link reads as stale until it is scored once more.
+- A move of exactly the margin raises no alarm. Before, rounding could raise one.
+- A pattern that refuses some answers, such as `^.{0,280}$` or `^\D*$`, can be used. Before, it was refused as one that matches any answer.
 - Two suites that cover the folder they share no longer make each other stale with every run.
 - A suite named twice in one command keeps the answers of both runs.
 - A model that leaves a process of its own behind no longer holds the run up after a timeout.
-- A named pipe in a covered folder no longer hangs the command.
+- A run stopped in the first moment of a call stops the model too. Before, the model could go on.
+- A named pipe in a covered folder, or in place of `suite.json`, the template or a file of a case, no longer hangs the command.
 - A covered folder with no file in it is refused as empty. Before, the message said that it did not exist.
 - A case folder whose name ends in a newline is refused, as the rule for names says.
 - A `suite.json` that is a link to a missing file is an error. Before, the defaults were used.
-- A `scorer` or a `shape` type that is a list or an object, JSON nested too deeply, a pattern too large to compile, a blank `--cmd` and a command holding a NUL byte are reported in one line or scored. Before, each ended in a traceback.
+- A `scorer` or a `shape` type that is a list or an object, JSON nested too deeply, a pattern too large to compile, a blank `--cmd` and a NUL byte in a command or in the path of the template are reported in one line or scored. Before, each ended in a traceback.
 - The re-score command that `verify` prints can be pasted when the path has a space in it.
 
 ## [0.1.0] - 2026-10-02
