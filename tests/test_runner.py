@@ -288,9 +288,14 @@ class TestBudget(RunnerCase):
         self.assertEqual(self.reserved(), [])
 
     def test_a_run_refused_by_the_budget_leaves_no_folder_behind(self) -> None:
+        folder = make_suite(self.root)
         with self.assertRaises(ledger.OverBudget):
-            self.run_suites(make_suite(self.root), budget=3)
+            self.run_suites(folder, budget=3)
         self.assertFalse((self.state / "answers").exists())
+        self.run_suites(folder, budget=4)
+        with self.assertRaises(ledger.OverBudget):
+            self.run_suites(folder, budget=7)
+        self.assertEqual(len(list((self.state / "answers").glob("*/*"))), 1)
 
     def test_nothing_is_spent_on_a_suite_with_a_misspelled_cover(self) -> None:
         folder = make_suite(self.root, settings={"covers": ["../skil"]})
