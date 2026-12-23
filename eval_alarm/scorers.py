@@ -1,4 +1,4 @@
-"""Deterministic scorers: each turns one model answer into a score from 0 to 1.
+r"""Deterministic scorers: each turns one model answer into a score from 0 to 1.
 
 A case's expected.json names its scorer and that scorer's settings:
 
@@ -21,149 +21,198 @@ A case's expected.json names its scorer and that scorer's settings:
             With neither, any valid JSON scores 1. Values compare strictly:
             true is not 1, though 1 and 1.0 are the same number.
 
-exact, contains and regex accept "ignore_case": true.
+exact, contains and regex accept "ignore_case": true. Every case may hold a "description", which is
+for people. Any other key is refused, for a misspelled one would leave its check out.
 
-Partial credit is deliberate: a regression that breaks one check of four
-moves the mean by a quarter, so the alarm sees a slide before a collapse.
+Partial credit is deliberate: an answer that fails one check of four loses a quarter of its score
+and not all of it, so the alarm sees a slide before a collapse.
+
+A scorer is one function. It checks its settings, raising ValueError to name a problem, and returns
+the function that grades an answer.
 """
+
 from __future__ import annotations
 
-import json
 import re
-from typing import Any, Callable, Dict, List
+import string
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
-TYPES: Dict[str, Callable[[Any], bool]] = {
-    "string": lambda v: isinstance(v, str),
-    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
-    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-    "boolean": lambda v: isinstance(v, bool),
-    "array": lambda v: isinstance(v, list),
-    "object": lambda v: isinstance(v, dict),
-    "null": lambda v: v is None,
+from .settings import refuse_unknown
+from .strictjson import is_integer, is_number, parse, same
+
+Expected = dict[str, Any]
+Grade = Callable[[str], float]
+
+TYPES: dict[str, Callable[[object], bool]] = {
+    "string": lambda value: isinstance(value, str),
+    "number": is_number,
+    "integer": is_integer,
+    "boolean": lambda value: isinstance(value, bool),
+    "array": lambda value: isinstance(value, list),
+    "object": lambda value: isinstance(value, dict),
+    "null": lambda value: value is None,
 }
-# An empty answer plus a few unrelated ones: a pattern found in all of
-# them would be found in anything.
-MATCH_PROBES = ("", "hello", "VERDICT: PASS", "x")
-FENCE = re.compile(r"^```(?:json)?[ \t]*\n(.*)\n```$", re.S)
+# What an answer could be: nothing, a few short texts, and every ASCII sign with some others, on
+# thousands of short lines and then on a long one. A pattern found in all of it is found anywhere.
+SIGNS = f"\u00e9\t\r{string.printable.strip()}\u2014\u4e00\U0001f600" * 50
+MATCH_PROBES = ("", "hello", "VERDICT: PASS", "x", "\n".join(SIGNS) + "\n" + " ".join(SIGNS))
+# An escape in a pattern. One with a number stands for a single character.
+ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U(000[0-9a-fA-F]{5})|.)", re.DOTALL)
+FENCE = re.compile(r"```(?:json)?[ \t\r]*\n(.*)\n```", re.DOTALL)
 
 
-def _strings(exp: dict, key: str, allow_empty: bool = False) -> List[str]:
-    value = exp.get(key, [])
-    items = [value] if isinstance(value, str) else value
-    if not isinstance(items, list) or not all(isinstance(s, str) for s in items):
+def _strings(expected: Expected, key: str) -> list[str]:
+    value = expected.get(key, [])
+    strings = [value] if isinstance(value, str) else value
+    if not isinstance(strings, list) or not all(isinstance(text, str) for text in strings):
         raise ValueError(f"{key} must be a string or a list of strings")
-    if not items and not allow_empty:
-        raise ValueError(f"{key} is empty, so nothing would be scored")
-    return items
+    return strings
 
 
-def _patterns(exp: dict, key: str) -> List[str]:
-    items = _strings(exp, key, allow_empty=True)
-    flags = re.I if exp.get("ignore_case") is True else 0
-    for p in items:
-        try:
-            matches_all = all(re.search(p, probe, flags) for probe in MATCH_PROBES)
-        except re.error as e:
-            raise ValueError(f"{key} pattern {p!r} does not compile ({e})") from None
-        if matches_all:
-            # Found in an empty answer and in unrelated ones alike, so it would
-            # score the same whatever the model said. A pattern that matches
-            # only the empty answer, such as ^\s*$ for "not blank", is useful.
-            raise ValueError(f"{key} pattern {p!r} matches any answer, even an empty one, "
-                             "so it tests nothing")
-    return items
+def _wanted(expected: Expected) -> list[str]:
+    strings = _strings(expected, "expected")
+    if not strings:
+        raise ValueError("expected is empty, so nothing would be scored")
+    return strings
 
 
-def _ignore_case(exp: dict) -> bool:
-    flag = exp.get("ignore_case", False)
+def _ignores_case(expected: Expected) -> bool:
+    flag = expected.get("ignore_case", False)
     if not isinstance(flag, bool):
         raise ValueError("ignore_case must be true or false")
     return flag
 
 
-def validate(exp: Any) -> None:
-    """Raise ValueError naming the problem when an expected.json cannot be
-    scored, so a broken case stops the run before any model call is spent."""
-    if not isinstance(exp, dict):
-        raise ValueError("it is not a JSON object")
-    scorer = exp.get("scorer")
-    if scorer not in SCORERS:
-        raise ValueError("scorer must be one of " + ", ".join(sorted(SCORERS)))
-    if scorer in ("exact", "contains"):
-        wanted = _strings(exp, "expected")
-        if scorer == "contains" and "" in wanted:
-            raise ValueError("expected holds an empty string, which every answer contains")
-        _ignore_case(exp)
-    elif scorer == "regex":
-        if not _patterns(exp, "patterns") + _patterns(exp, "must_not"):
-            raise ValueError("patterns and must_not are both empty, so nothing would be scored")
-        _ignore_case(exp)
-    else:
-        shape, fields = exp.get("shape", {}), exp.get("fields", {})
-        if not isinstance(shape, dict) or any(t not in TYPES for t in shape.values()):
-            raise ValueError("shape must map keys to one of " + ", ".join(TYPES))
-        if not isinstance(fields, dict):
-            raise ValueError("fields must be an object of expected values")
+def _fold(expected: Expected) -> Callable[[str], str]:
+    return str.casefold if _ignores_case(expected) else str
 
 
-def score_exact(answer: str, exp: dict) -> float:
-    fold = str.casefold if exp.get("ignore_case") else str
-    got = fold(answer.strip())
-    return 1.0 if any(got == fold(e.strip()) for e in _strings(exp, "expected")) else 0.0
+def _exact(expected: Expected) -> Grade:
+    wanted, fold = _wanted(expected), _fold(expected)
+    accepted = {fold(text.strip()) for text in wanted}
+    return lambda answer: float(fold(answer.strip()) in accepted)
 
 
-def score_contains(answer: str, exp: dict) -> float:
-    fold = str.casefold if exp.get("ignore_case") else str
-    wanted = _strings(exp, "expected")
-    return sum(fold(w) in fold(answer) for w in wanted) / len(wanted)
+def _contains(expected: Expected) -> Grade:
+    wanted = _wanted(expected)
+    if "" in wanted:
+        raise ValueError("expected holds an empty string, which every answer contains")
+    fold = _fold(expected)
+    folded = [fold(text) for text in wanted]
+
+    def grade(answer: str) -> float:
+        got = fold(answer)
+        return sum(text in got for text in folded) / len(folded)
+
+    return grade
 
 
-def score_regex(answer: str, exp: dict) -> float:
-    flags = re.I if exp.get("ignore_case") else 0
-    text = answer.strip()
-    must, must_not = _patterns(exp, "patterns"), _patterns(exp, "must_not")
-    passed = sum(bool(re.search(p, text, flags)) for p in must)
-    passed += sum(not re.search(p, text, flags) for p in must_not)
-    return passed / (len(must) + len(must_not))
+def _own_text(pattern: str) -> str:
+    """Read a pattern as if it were an answer, with every escape as a character or a space."""
+    return ESCAPE.sub(
+        lambda found: chr(int(found[found.lastindex], 16)) if found.lastindex else " ", pattern
+    )
 
 
-def _same(got: Any, want: Any) -> bool:
-    """JSON equality without Python's bool-is-int: true never equals 1."""
-    if isinstance(got, bool) or isinstance(want, bool):
-        return type(got) is type(want) and got == want
-    if isinstance(got, dict) and isinstance(want, dict):
-        return got.keys() == want.keys() and all(_same(got[k], want[k]) for k in want)
-    if isinstance(got, list) and isinstance(want, list):
-        return len(got) == len(want) and all(_same(g, w) for g, w in zip(got, want))
-    return got == want
-
-
-def score_json(answer: str, exp: dict) -> float:
-    text = answer.strip()
-    fenced = FENCE.match(text)
+def _pattern(key: str, text: str, flags: int) -> re.Pattern[str]:
     try:
-        data = json.loads(fenced.group(1) if fenced else text)
-    except ValueError:
-        return 0.0
-    shape, fields = exp.get("shape", {}), exp.get("fields", {})
-    if not shape and not fields:
-        return 1.0
-    if not isinstance(data, dict):
-        return 0.0
-    passed = sum(key in data and TYPES[kind](data[key]) for key, kind in shape.items())
-    passed += sum(key in data and _same(data[key], value) for key, value in fields.items())
-    return passed / (len(shape) + len(fields))
+        pattern = re.compile(text, flags)
+    except (re.error, OverflowError, RecursionError) as error:
+        raise ValueError(f"{key} pattern {text!r} does not compile ({error})") from None
+    # A pattern that rejects a word or a sign is not found in its own text, where that one stands.
+    if all(pattern.search(probe) for probe in (_own_text(text), *MATCH_PROBES)):
+        # One that matches only the empty answer, such as ^\s*$ for "not blank", is useful.
+        raise ValueError(
+            f"{key} pattern {text!r} matches any answer that was tried, an empty one included, "
+            "so it seems to test nothing"
+        )
+    return pattern
 
 
-SCORERS: Dict[str, Callable[[str, dict], float]] = {
-    "exact": score_exact,
-    "contains": score_contains,
-    "regex": score_regex,
-    "json": score_json,
+def _regex(expected: Expected) -> Grade:
+    flags = re.IGNORECASE if _ignores_case(expected) else 0
+    must = [_pattern("patterns", text, flags) for text in _strings(expected, "patterns")]
+    must_not = [_pattern("must_not", text, flags) for text in _strings(expected, "must_not")]
+    checks = len(must) + len(must_not)
+    if not checks:
+        raise ValueError("patterns and must_not are both empty, so nothing would be scored")
+
+    def grade(answer: str) -> float:
+        text = answer.strip()
+        found = sum(bool(pattern.search(text)) for pattern in must)
+        absent = sum(not pattern.search(text) for pattern in must_not)
+        return (found + absent) / checks
+
+    return grade
+
+
+def _json(expected: Expected) -> Grade:
+    shape, fields = expected.get("shape", {}), expected.get("fields", {})
+    if not isinstance(shape, dict) or not all(
+        isinstance(kind, str) and kind in TYPES for kind in shape.values()
+    ):
+        raise ValueError(f"shape must map keys to one of {', '.join(TYPES)}")
+    if not isinstance(fields, dict):
+        raise ValueError("fields must be an object of expected values")
+    checks = len(shape) + len(fields)
+
+    def grade(answer: str) -> float:
+        text = answer.strip()
+        fenced = FENCE.fullmatch(text)
+        try:
+            data = parse(fenced.group(1) if fenced else text)
+        except ValueError:
+            return 0.0
+        if not checks:
+            return 1.0
+        if not isinstance(data, dict):
+            return 0.0
+        typed = sum(key in data and TYPES[kind](data[key]) for key, kind in shape.items())
+        equal = sum(key in data and same(data[key], value) for key, value in fields.items())
+        return (typed + equal) / checks
+
+    return grade
+
+
+class Scorer(NamedTuple):
+    """The function that makes a scorer's grader, and the settings it reads."""
+
+    grader: Callable[[Expected], Grade]
+    settings: tuple[str, ...]
+
+
+SCORERS = {
+    "contains": Scorer(_contains, ("expected", "ignore_case")),
+    "exact": Scorer(_exact, ("expected", "ignore_case")),
+    "json": Scorer(_json, ("shape", "fields")),
+    "regex": Scorer(_regex, ("patterns", "must_not", "ignore_case")),
 }
 
 
-def score(answer: str, exp: dict) -> float:
-    """The answer's score under the scorer its expected.json names, rounded
-    to four places so a mean stored in the ledger reads the same everywhere."""
-    return round(SCORERS[exp["scorer"]](answer, exp), 4)
+def _grader(expected: object) -> Grade:
+    if not isinstance(expected, dict):
+        raise ValueError("it is not a JSON object")
+    name = expected.get("scorer")
+    if not isinstance(name, str) or name not in SCORERS:
+        raise ValueError(f"scorer must be one of {', '.join(SCORERS)}")
+    scorer = SCORERS[name]
+    refuse_unknown(f"{name} setting", expected, ("scorer", "description", *scorer.settings))
+    return scorer.grader(expected)
+
+
+def validate(expected: object) -> None:
+    """Raise ValueError when an expected.json cannot be scored.
+
+    A suite is checked when it loads, so a broken case stops a run before any model call is spent.
+    """
+    _grader(expected)
+
+
+def score(answer: str, expected: Expected) -> float:
+    """Grade an answer with the scorer its expected.json names.
+
+    The score is rounded to four places, so that a mean stored in the ledger reads the same
+    everywhere.
+    """
+    return round(_grader(expected)(answer), 4)
