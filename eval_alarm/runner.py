@@ -8,6 +8,7 @@ model. The command runs in the directory that eval-alarm was started from.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shlex
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -133,12 +134,22 @@ def _answers_folder(suite: Suite, started: datetime) -> Path:
     return folder
 
 
-def _read_case(case: Case, settings: RunSettings, answers: Path) -> Iterator[Read]:
+def _keep(answer: str, path: Path, warn: Say) -> None:
+    """Save an answer, so that a low score can be read instead of re-run.
+
+    The run is worth more than the copy: when the disk is full, say, it goes on without.
+    """
+    try:
+        path.write_text(answer, encoding="utf-8")
+    except OSError as error:
+        warn(f"{path} was not saved ({error.strerror}); the run goes on")
+
+
+def _read_case(case: Case, settings: RunSettings, answers: Path, warn: Say) -> Iterator[Read]:
     """Send one case to the model as often as the suite asks, and score every answer."""
     for n in range(1, settings["runs"] + 1):
         answer, error = call_model(settings["argv"], case["prompt"], settings["timeout"])
-        # Every answer is kept, so a low score can be read instead of re-run.
-        (answers / f"{case['name']}-r{n}.txt").write_text(answer, encoding="utf-8")
+        _keep(answer, answers / f"{case['name']}-r{n}.txt", warn)
         score = None if error else scorers.score(answer, case["expected"])
         yield {"case": case["name"], "run": n, "score": score, "error": error}
 
@@ -164,8 +175,8 @@ def _spread(scores: Iterable[Sequence[float]]) -> float | None:
     return _mean([max(of_case) - min(of_case) for of_case in scores if len(of_case) > 1])
 
 
-def _run_suite(plan: Plan, answers: Path, started: datetime, say: Say) -> RunRecord:
-    """Make every planned call, and append what they scored to the suite's results.
+def _run_suite(plan: Plan, answers: Path, started: datetime, say: Say, warn: Say) -> RunRecord:
+    """Make every planned call, and return what they scored.
 
     A failed call is recorded with its reason and kept out of the mean and the spread: an outage is
     not a worse prompt.
@@ -175,13 +186,13 @@ def _run_suite(plan: Plan, answers: Path, started: datetime, say: Say) -> RunRec
     reads: list[Read] = []
     scores: dict[str, list[float]] = {}
     for case in suite["cases"]:
-        of_case = list(_read_case(case, settings, answers))
+        of_case = list(_read_case(case, settings, answers, warn))
         for line in _case_lines(of_case, width):
             say(line)
         reads += of_case
         scores[case["name"]] = [read["score"] for read in of_case if read["score"] is not None]
     scored = [score for of_case in scores.values() for score in of_case]
-    record: RunRecord = {
+    return {
         "suite": suite["name"],
         "started": started.isoformat(timespec="seconds"),
         "model": settings["model"],
@@ -194,8 +205,6 @@ def _run_suite(plan: Plan, answers: Path, started: datetime, say: Say) -> RunRec
         "failed": len(reads) - len(scored),
         "covers": plan.covers,
     }
-    ledger.append_result(ledger.results_path(suite["dir"]), record)
-    return record
 
 
 def _summary(record: RunRecord) -> str:
@@ -206,6 +215,21 @@ def _summary(record: RunRecord) -> str:
     failed = f", {record['failed']} failed" if record["failed"] else ""
     scored = f"{record['scored']} scored runs{failed}"
     return f"{record['suite']}: mean {mean}, spread {spread} over {scored}"
+
+
+def _add_to_results(suite: Suite, record: RunRecord) -> None:
+    """Append a run to the suite's results.
+
+    Its calls are paid for, so a record that cannot be written is shown whole in the error.
+    """
+    results = ledger.results_path(suite["dir"])
+    try:
+        ledger.append_result(results, record)
+    except OSError as error:
+        raise SuiteError(
+            f"{results} cannot be written ({error.strerror}), so the run was not recorded. "
+            f"Its record: {json.dumps(record)}"
+        ) from None
 
 
 def _show(plans: Sequence[Plan], budget: int, now: datetime, say: Say) -> None:
@@ -250,11 +274,18 @@ def _reserve(plans: Sequence[Plan], budget: int, now: datetime) -> tuple[list[Pa
 
 
 def run_all(  # noqa: PLR0913, PLR0917  (each is one choice of the command line)
-    suites: Sequence[Suite], overrides: Overrides, budget: int, now: datetime, dry: bool, say: Say
+    suites: Sequence[Suite],
+    overrides: Overrides,
+    budget: int,
+    now: datetime,
+    dry: bool,
+    say: Say,
+    warn: Say | None = None,
 ) -> list[RunRecord]:
     """Check the plan of every suite against the budget, then run them one after another.
 
-    Nothing starts unless the whole plan fits, so the cap never cuts a run off half way.
+    Nothing starts unless the whole plan fits, so the cap never cuts a run off half way. Warnings
+    are said like the rest when nothing else takes them.
     """
     plans = [_plan(suite, overrides) for suite in suites]
     if dry:
@@ -263,7 +294,8 @@ def run_all(  # noqa: PLR0913, PLR0917  (each is one choice of the command line)
     folders, used = _reserve(plans, budget, now)
     records = []
     for plan, answers in zip(plans, folders):
-        record = _run_suite(plan, answers, now, say)
+        record = _run_suite(plan, answers, now, say, warn or say)
+        _add_to_results(plan.suite, record)
         say(_summary(record))
         records.append(record)
     say(f"budget: {used} of {budget} model calls used in the last 7 days")

@@ -57,6 +57,10 @@ def _complain(message: str) -> None:
     _print(f"{PROG}: {message}", sys.stderr)
 
 
+def _warn(message: str) -> None:
+    _complain(f"warning: {message}")
+
+
 class _Output:
     """Standard output, which may stop being read while a run that costs money goes on."""
 
@@ -81,7 +85,7 @@ def _load(folder: str, runs: int | None = None) -> Suite:
         alarm, cases = suite["settings"]["alarm"], len(suite["cases"])
         warnings = margin_warnings(suite["name"], alarm, cases, runs)
     for warning in warnings:
-        _complain(f"warning: {warning}")
+        _warn(warning)
     return suite
 
 
@@ -104,7 +108,7 @@ def _run(args: argparse.Namespace, output: _Output) -> int:
     overrides: runner.Overrides = {"command": args.cmd, "model": args.model, "runs": args.runs}
     now = datetime.now(timezone.utc)
     try:
-        records = runner.run_all(suites, overrides, budget, now, args.dry, output.say)
+        records = runner.run_all(suites, overrides, budget, now, args.dry, output.say, _warn)
     except ledger.OverBudget as error:
         _complain(f"refused: {error}")
         return 1

@@ -138,6 +138,36 @@ class TestRun(CommandCase):
         self.assertEqual(done.returncode, 1)
         self.assertTrue(self.results.exists(), "the run was not recorded")
 
+    def test_an_answer_that_cannot_be_saved_is_a_warning(self) -> None:
+        self.answer("y")
+        name = "z" * 250  # with -r1.txt after it, longer than a file's name can be
+        long = make_suite(self.root, "long", cases={name: ("x", exact_cases(1)["c0"][1])})
+        done = self.cli("run", long, "--runs", "1", "--cmd", f"{sys.executable} {FAKE_MODEL}")
+        self.assertEqual(done.returncode, 0)
+        warning = done.stderr.splitlines()[-1]
+        self.assertTrue(warning.startswith("eval-alarm: warning: "), warning)
+        why = "z-r1.txt was not saved (File name too long); the run goes on"
+        self.assertTrue(warning.endswith(why), warning)
+        self.assertIn("long: mean 1.00, spread none over 1 scored runs", done.stdout)
+        self.assertTrue(Path(long, "results.jsonl").exists(), "the run was not recorded")
+
+    def test_a_record_that_cannot_be_written_is_shown_whole(self) -> None:
+        write(self.results, "")
+        lock = f"chmod 000 {self.results}"  # a model that takes the results away while it runs
+        done = self.cli("run", self.suite, "--cmd", lock)
+        self.assertEqual(done.returncode, 2)
+        words, shown = done.stderr.splitlines()[-1].split(" Its record: ")
+        self.assertEqual(
+            words,
+            f"eval-alarm: {self.results} cannot be written (Permission denied), "
+            "so the run was not recorded.",
+        )
+        record = json.loads(shown)
+        self.assertEqual((record["command"], record["mean"], record["scored"]), (lock, 0.0, 2))
+        self.results.chmod(0o644)
+        write(self.results, shown)
+        self.assertIn("mean 0.00", self.cli("check", self.suite).stdout)
+
 
 class TestStopping(CommandCase):
     def start(self, *, hangups_ignored: bool = False) -> tuple[subprocess.Popen[str], int]:
