@@ -5,9 +5,12 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from typing import NamedTuple
+
+STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 class Stopped(BaseException):
@@ -30,6 +33,29 @@ class Answer(NamedTuple):
 
 def _text(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")
+
+
+def _hold_stops() -> Callable[[], None]:
+    """Hold back the signals to stop, until the function that this returns is called.
+
+    One that broke in while a model starts would leave it running, for nothing knows its process id
+    yet. An ignored signal is left alone, since the model inherits that. Python handles signals in
+    the main thread and lets no other set a handler, so another thread has nothing to hold back.
+    """
+    came: list[int] = []
+    main = threading.current_thread() is threading.main_thread()
+    handlers = {signum: signal.getsignal(signum) for signum in STOPS}
+    held = {signum: handler for signum, handler in handlers.items() if main and callable(handler)}
+    for signum in held:
+        signal.signal(signum, lambda number, _frame: came.append(number))
+
+    def release() -> None:
+        for signum, handler in held.items():
+            signal.signal(signum, handler)
+        for number in came:
+            signal.raise_signal(number)
+
+    return release
 
 
 def _kill(model: subprocess.Popen[bytes]) -> None:
@@ -56,6 +82,7 @@ def _rest(model: subprocess.Popen[bytes]) -> bytes:
 
 def call_model(argv: Sequence[str], prompt: str, timeout: int) -> Answer:
     """Send one prompt to the model and wait for its answer."""
+    release_stops = _hold_stops()
     try:
         model = subprocess.Popen(
             argv,
@@ -64,12 +91,13 @@ def call_model(argv: Sequence[str], prompt: str, timeout: int) -> Answer:
             stderr=subprocess.PIPE,
             start_new_session=True,
         )
-    except OSError as error:
-        return Answer("", f"could not start {argv[0]} ({error.strerror})")
-    except ValueError as error:  # a NUL byte in the command, say
-        return Answer("", f"could not start {argv[0]} ({error})")
+    except (OSError, ValueError) as error:  # ValueError is for a NUL byte in the command, say
+        release_stops()
+        why = error.strerror if isinstance(error, OSError) else error
+        return Answer("", f"could not start {argv[0]} ({why})")
     with model:
         try:
+            release_stops()
             out, err = model.communicate(prompt.encode("utf-8"), timeout=timeout)
         except subprocess.TimeoutExpired:
             _kill(model)

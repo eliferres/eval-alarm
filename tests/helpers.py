@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -50,6 +51,14 @@ def make_suite(
 
 def exact_cases(count: int) -> dict[str, tuple[str, Expected]]:
     return {f"c{n}": ("x", {"scorer": "exact", "expected": "y"}) for n in range(count)}
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 @contextmanager
@@ -97,6 +106,19 @@ class FolderCase(unittest.TestCase):
         """Set what the fake model says from here on, one answer per call."""
         write(self.answers, json.dumps(answers))
         Path(f"{self.answers}.n").unlink(missing_ok=True)
+
+    def pid(self, name: str = "pid") -> int:
+        """The process id that the fake model wrote down, waited for if need be."""
+        path, end = Path(f"{self.answers}.{name}"), time.monotonic() + 10
+        while not (path.exists() and path.read_text(encoding="utf-8")) and time.monotonic() < end:
+            time.sleep(0.05)
+        return int(path.read_text(encoding="utf-8"))
+
+    def assert_dies(self, pid: int) -> None:
+        end = time.monotonic() + 5
+        while alive(pid) and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(alive(pid), "the process outlived the run")
 
     def asked(self) -> list[dict[str, object]]:
         """Every call the fake model received."""

@@ -7,19 +7,10 @@ import os
 import signal
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 
 from helpers import FAKE_MODEL, ROOT, FolderCase, exact_cases, make_suite, write
-
-
-def alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 class CommandCase(FolderCase):
@@ -189,17 +180,7 @@ class TestStopping(CommandCase):
         )
         for signum, action in kept.items():
             signal.signal(signum, action)
-        pid = Path(f"{self.answers}.pid")
-        end = time.monotonic() + 10
-        while not (pid.exists() and pid.read_text(encoding="utf-8")) and time.monotonic() < end:
-            time.sleep(0.05)
-        return run, int(pid.read_text(encoding="utf-8"))
-
-    def assert_dies(self, pid: int) -> None:
-        end = time.monotonic() + 5
-        while alive(pid) and time.monotonic() < end:
-            time.sleep(0.05)
-        self.assertFalse(alive(pid), "the model outlived the run")
+        return run, self.pid()
 
     def test_a_signal_stops_the_model_and_has_its_own_exit_code(self) -> None:
         for signum, code, words in (
@@ -225,6 +206,15 @@ class TestStopping(CommandCase):
                 stream.close()
         run.send_signal(signal.SIGHUP)
         self.assertEqual(run.wait(timeout=10), 129)
+        self.assert_dies(model)
+
+    def test_a_second_signal_does_not_cut_the_first_short(self) -> None:
+        run, model = self.start()
+        # Held still, the run gets both at once when it goes on.
+        for signum in (signal.SIGSTOP, signal.SIGHUP, signal.SIGTERM, signal.SIGCONT):
+            run.send_signal(signum)
+        _, err = run.communicate(timeout=10)
+        self.assertEqual((run.returncode, err.splitlines()[-1]), (129, "eval-alarm: hung up"))
         self.assert_dies(model)
 
     def test_a_run_started_with_nohup_outlives_the_terminal(self) -> None:

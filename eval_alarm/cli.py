@@ -202,6 +202,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def _stop(signum: int, _frame: object) -> NoReturn:
+    for each in STOP_SIGNALS:  # a closed terminal can send two, and the first is being dealt with
+        signal.signal(each, signal.SIG_IGN)
     raise Stopped(signal.Signals(signum))
 
 
