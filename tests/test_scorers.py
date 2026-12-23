@@ -193,9 +193,43 @@ class TestValidate(unittest.TestCase):
                 validate({"scorer": "regex", "patterns": [pattern]})
 
     def test_a_pattern_that_matches_anything_is_refused(self) -> None:
-        for settings in ({"patterns": [".*"]}, {"must_not": ["x?"]}, {"patterns": "a|"}):
+        for settings in (
+            {"patterns": [".*"]},
+            {"must_not": ["x?"]},
+            {"patterns": "a|"},
+            {"patterns": r"(?s)^.*$"},
+            {"patterns": r"[\s\S]*"},
+            {"patterns": r"^(.{0,80}\n?)*$"},
+            {"patterns": "[^\u2014]*"},
+        ):
             with self.subTest(settings), self.assertRaisesRegex(ValueError, "matches any answer"):
                 validate({"scorer": "regex", **settings})
+
+    def test_a_pattern_that_rejects_some_answers_is_accepted(self) -> None:
+        for pattern, rejected in (
+            (r"^.{0,280}$", "x" * 281),
+            (r"(?s)^.{0,10000}$", "x" * 10_001),
+            (r"^(.*\n){0,9}.*$", "x\n" * 10 + "x"),
+            (r"^(\S+\s*){0,50}$", "x " * 51),
+            (r"^(.{0,80}\n)*.{0,80}$", "x" * 81),
+            (r"^[\x00-\x7F]*$", "caf\u00e9"),
+            (r"^[^\u2014]*$", "one \u2014 two"),
+            (r"^\D*$", "7"),
+            (r"^[^{}]*$", "{}"),
+            (r"^[^\t]*$", "a\tb"),
+            (r"^[^\r]*$", "a\rb"),
+            ("^[^\u201c\u201d]*$", "\u201cso\u201d"),
+            (r"^[^\u201c\u201d]*$", "\u201cso\u201d"),
+            (r"^[^\xa3]*$", "\u00a35"),
+            (r"(?s)^(?!.*\U0001f680).*$", "up \U0001f680"),
+            (r"^[A-Za-z :]*$", "why?"),
+            (r"(?s)^(?!.*refund).*$", "a refund"),
+            (r"(?s)^(?!.*\bsorry\b).*$", "so sorry"),
+        ):
+            with self.subTest(pattern):
+                expected = {"scorer": "regex", "patterns": [pattern]}
+                validate(expected)
+                self.assertEqual([score(text, expected) for text in ("ok", rejected)], [1.0, 0.0])
 
     def test_every_scorer_takes_all_its_settings_and_a_description(self) -> None:
         for expected in (

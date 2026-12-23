@@ -34,6 +34,7 @@ the function that grades an answer.
 from __future__ import annotations
 
 import re
+import string
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -52,8 +53,12 @@ TYPES: dict[str, Callable[[object], bool]] = {
     "object": lambda value: isinstance(value, dict),
     "null": lambda value: value is None,
 }
-# An empty answer and a few unrelated ones: a pattern found in all of them is found in anything.
-MATCH_PROBES = ("", "hello", "VERDICT: PASS", "x")
+# What an answer could be: nothing, a few short texts, and every ASCII sign with some others, on
+# thousands of short lines and then on a long one. A pattern found in all of it is found anywhere.
+SIGNS = f"\u00e9\t\r{string.printable.strip()}\u2014\u4e00\U0001f600" * 50
+MATCH_PROBES = ("", "hello", "VERDICT: PASS", "x", "\n".join(SIGNS) + "\n" + " ".join(SIGNS))
+# An escape in a pattern. One with a number stands for a single character.
+ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U(000[0-9a-fA-F]{5})|.)", re.DOTALL)
 FENCE = re.compile(r"```(?:json)?[ \t\r]*\n(.*)\n```", re.DOTALL)
 
 
@@ -103,12 +108,20 @@ def _contains(expected: Expected) -> Grade:
     return grade
 
 
+def _own_text(pattern: str) -> str:
+    """Read a pattern as if it were an answer, with every escape as a character or a space."""
+    return ESCAPE.sub(
+        lambda found: chr(int(found[found.lastindex], 16)) if found.lastindex else " ", pattern
+    )
+
+
 def _pattern(key: str, text: str, flags: int) -> re.Pattern[str]:
     try:
         pattern = re.compile(text, flags)
     except (re.error, OverflowError, RecursionError) as error:
         raise ValueError(f"{key} pattern {text!r} does not compile ({error})") from None
-    if all(pattern.search(probe) for probe in MATCH_PROBES):
+    # A pattern that rejects a word or a sign is not found in its own text, where that one stands.
+    if all(pattern.search(probe) for probe in (_own_text(text), *MATCH_PROBES)):
         # One that matches only the empty answer, such as ^\s*$ for "not blank", is useful.
         raise ValueError(
             f"{key} pattern {text!r} matches any answer, even an empty one, so it tests nothing"
