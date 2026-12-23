@@ -40,9 +40,8 @@ select = [
     "RUF", "SIM", "UP", "W",
 ]
 ignore = [
-    "D107",    # what the constructor takes is in the class docstring
-    "N818",    # OverBudget is public, and says as much as OverBudgetError would
-    "PLR2004", # an exit code reads better as 2 than as a named constant
+    "D107", # what the constructor takes is in the class docstring
+    "N818", # OverBudget is public, and says as much as OverBudgetError would
 ]
 
 [tool.ruff.lint.pydocstyle]
