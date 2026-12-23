@@ -44,15 +44,17 @@ class TestJudge(unittest.TestCase):
             ("DROP", [rec(share(right, 160)) for right in (155, 155, 155, 147)]),
             ("SLIDE", [rec(share(right, 36)) for right in (29, 27, 31, 25, 31, 25)]),
             ("WIDER", [rec(0.8, share(split, 160)) for split in (107, 107, 107, 123)]),
+            # Ten cases of six checks go from 0.35 to 0.45, each score of theirs rounded as well.
+            ("WIDER", [*[rec(0.8, 0.3499)] * 3, rec(0.8, 0.4501)]),
         ):
             with self.subTest(rule):
                 self.assertEqual(judge("s", records, CFG)["status"], "steady")
 
     def test_a_little_more_than_the_margin_is_an_alarm(self) -> None:
         for rule, records in (
-            ("DROP", [*[rec(0.8)] * 3, rec(0.7497)]),
-            ("SLIDE", [rec(0.7), rec(0.9), rec(0.8), rec(0.6997)]),
-            ("WIDER", [*[rec(0.8, 0.1)] * 3, rec(0.8, 0.2003)]),
+            ("DROP", [*[rec(0.8)] * 3, rec(0.7496)]),
+            ("SLIDE", [rec(0.7), rec(0.9), rec(0.8), rec(0.6996)]),
+            ("WIDER", [*[rec(0.8, 0.1)] * 3, rec(0.8, 0.2004)]),
         ):
             with self.subTest(rule):
                 self.assertEqual(judge("s", records, CFG)["alarms"], [rule])

@@ -42,7 +42,7 @@ eval-alarm run evals/<your-suite> --cmd 'llm -m {model}' --model <your-model> --
 | `INCOMPLETE` | `check` | One or more calls in the latest run failed (non-zero exit, timeout, missing command). | The mean of the calls that happened to succeed says nothing about the ones that did not, so the run is not compared and fails the check instead. |
 | `STALE` | `verify` | A file the suite covers changed, appeared or disappeared since the suite's last scored run, or the suite was never scored. | Lets CI refuse a prompt edit that nobody re-scored. |
 
-A move of exactly the margin raises nothing. Means and spreads are kept to four decimal places, so each comparison also allows 0.0002 for rounding.
+A move of exactly the margin raises nothing. Scores, means and spreads are kept to four decimal places, so each comparison also allows 0.0003 for rounding.
 
 Until a suite has `min_baseline` (3) earlier scored runs, `check` reports `baseline building` and raises none of the first three alarms; an incomplete run fails from the start. Only runs that scored every call form a baseline or count as scored for `verify`.
 

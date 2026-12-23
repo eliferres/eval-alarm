@@ -10,9 +10,10 @@ from .strictjson import is_integer, is_share
 
 # poll() takes its wait as a 32-bit count of milliseconds, so no model can be given longer.
 LONGEST_TIMEOUT = (2**31 - 1) // 1000
-# The slack in every comparison with a margin. A stored mean can be 1e-4 off, half of it from
-# rounding each score to four places and half from rounding the mean, and two of them are compared.
-EPS = 2e-4
+# The slack in every comparison with a margin. Scores are rounded to four places, and so are the
+# numbers made of them, which leaves a stored mean up to 1e-4 off and a stored spread, made of
+# differences between two scores, up to 1.5e-4. Two of either are compared.
+EPS = 3e-4
 
 
 class SuiteError(Exception):
