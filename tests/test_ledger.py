@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import errno
 import json
 import os
+import resource
 import subprocess
 import sys
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -51,6 +55,17 @@ from eval_alarm import ledger
 for n in range(40):
     ledger.append_result(sys.argv[1], {"writer": sys.argv[2], "n": n, "pad": "x" * 20000})
 """
+
+
+@contextmanager
+def files_that_end_at(size: int) -> Iterator[None]:
+    """Let no file grow past a size, which cuts a write short as a full disk does."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
 
 
 class TestBudget(FolderCase):
@@ -124,6 +139,18 @@ class TestBudget(FolderCase):
         ledger.reserve(self.path, [{"run": 1}], 100, NOW)
         self.assertEqual(ledger.budget_used(self.path, NOW), 2)
 
+    def test_a_reservation_the_disk_has_no_room_for_leaves_nothing_behind(self) -> None:
+        ledger.reserve(self.path, [{"run": 1}], 100, NOW)
+        before = self.rows()
+        size = Path(self.path).stat().st_size
+        calls = [{"run": n} for n in range(10)]
+        with files_that_end_at(3 * size + 5), self.assertRaises(OSError) as caught:
+            ledger.reserve(self.path, calls, 100, NOW)
+        self.assertEqual(
+            (caught.exception.errno, caught.exception.filename), (errno.EFBIG, self.path)
+        )
+        self.assertEqual(self.rows(), before)
+
     def test_two_runs_at_once_never_spend_past_the_cap(self) -> None:
         """The second cannot count until the first has written and let the lock go."""
         counted = self.root / "counted"
@@ -157,6 +184,13 @@ class TestResults(FolderCase):
         write(self.path, '{"mean": 0.')
         ledger.append_result(self.path, {"mean": 0.5})
         self.assertEqual(ledger.read_results(self.path), ([{"mean": 0.5}], 1))
+
+    def test_a_record_the_disk_has_no_room_for_leaves_the_file_as_it_was(self) -> None:
+        text = '{"mean": 1}\n{"mean": 0.'
+        write(self.path, text)
+        with files_that_end_at(len(text) + 5), self.assertRaises(OSError):
+            ledger.append_result(self.path, {"mean": 0.5})
+        self.assertEqual(Path(self.path).read_text(encoding="utf-8"), text)
 
     def test_a_last_line_without_a_newline_is_whole(self) -> None:
         write(self.path, '{"mean": 1}')

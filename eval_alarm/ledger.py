@@ -57,27 +57,40 @@ class OverBudget(Exception):
 def _locked(path: str, *, write: bool) -> Iterator[TextIO]:
     """Open a ledger under a lock: shared for a read, so that a read-only checkout can be checked.
 
-    The lock goes when the file closes, which is after everything in its buffer is written.
+    The lock goes when the file closes, which is after every line is written.
     """
     if write:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    # A line with bad bytes then fails to parse, and is skipped like any other torn line.
+    # A bad byte is read as U+FFFD. JSON takes that inside a string only, so anywhere else the line
+    # is skipped like any other torn one.
     with open(path, "a+" if write else "r", encoding="utf-8", errors="replace") as file:
-        fcntl.flock(file, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-        yield file
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            yield file
+        except OSError as error:
+            error.filename = path  # a lock or a write that fails does not say on which file
+            raise
 
 
 def _append(file: TextIO, rows: Iterable[Mapping[str, object]]) -> None:
-    """Add one line per row.
+    """Add one line per row, or none when the disk is too full for all of them.
 
     A write that was cut off leaves no newline at the end of the file, and the next row would join
     the fragment and be lost with it. The fragment is closed first, and stays behind as one
     unreadable line that readers report.
     """
-    size = os.fstat(file.fileno()).st_size
-    if size and os.pread(file.fileno(), 1, size - 1) != b"\n":
-        file.write("\n")
-    file.writelines(json.dumps(row) + "\n" for row in rows)
+    descriptor = file.fileno()
+    size = os.fstat(descriptor).st_size
+    lines = "".join(json.dumps(row) + "\n" for row in rows)
+    if size and os.pread(descriptor, 1, size - 1) != b"\n":
+        lines = "\n" + lines
+    left = lines.encode()
+    try:
+        while left:  # not through the file's buffer, which writes its rest once more on closing
+            left = left[os.write(descriptor, left) :]
+    except BaseException:
+        os.ftruncate(descriptor, size)
+        raise
 
 
 def _object(line: str) -> dict[str, Any] | None:
