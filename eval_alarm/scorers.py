@@ -124,7 +124,8 @@ def _pattern(key: str, text: str, flags: int) -> re.Pattern[str]:
     if all(pattern.search(probe) for probe in (_own_text(text), *MATCH_PROBES)):
         # One that matches only the empty answer, such as ^\s*$ for "not blank", is useful.
         raise ValueError(
-            f"{key} pattern {text!r} matches any answer, even an empty one, so it tests nothing"
+            f"{key} pattern {text!r} matches any answer that was tried, an empty one included, "
+            "so it seems to test nothing"
         )
     return pattern
 

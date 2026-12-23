@@ -34,7 +34,7 @@ All notable changes to this project are documented in this file. The format is b
 - An edit saved while a run starts is sent to the model or reported by `verify`. Before, it could be neither.
 - `verify` notices when a second link to a covered folder appears, goes or leads elsewhere. A suite with such a link reads as stale until it is scored once more.
 - A move of exactly the margin raises no alarm. Before, rounding could raise one.
-- A pattern that refuses some answers, such as `^.{0,280}$` or `^\D*$`, can be used. Before, it was refused as one that matches any answer.
+- A pattern that refuses an answer for its length or for a kind of character, such as `^.{0,280}$` or `^\D*$`, can be used. Before, it was refused as one that matches any answer. One such as `^(?!Sorry)` still is: put `^Sorry` under `must_not`.
 - Two suites that cover the folder they share no longer make each other stale with every run.
 - A suite named twice in one command keeps the answers of both runs.
 - A model that leaves a process of its own behind no longer holds the run up after a timeout.

@@ -67,7 +67,7 @@ Each case's `expected.json` names one scorer. A score runs from 0 to 1, and part
 | `regex` | `patterns` that must be found, `must_not` that must not; `ignore_case`. `^` and `$` anchor the whole trimmed answer; start a pattern with `(?m)` to anchor per line | the share of those checks that pass |
 | `json` | `shape`: key to type (`string`, `number`, `integer`, `boolean`, `array`, `object`, `null`); `fields`: key to exact value, compared strictly (`true` is not `1`) | 0 when the answer is not JSON (one fenced block is unwrapped), else the share of checks that pass |
 
-A pattern that matches any answer, an empty one included (such as `.*`), is refused because it tests nothing; one that matches only a blank answer, such as `^\s*$` under `must_not`, is fine. The check tries the pattern on a few texts of up to 20,000 characters and on itself. One that refuses only something rarer, such as the same word twice, is refused as well; name what may not be there under `must_not` instead.
+A pattern that matches any answer, an empty one included (such as `.*`), is refused because it tests nothing; one that matches only a blank answer, such as `^\s*$` under `must_not`, is fine. The check tries the pattern on a few texts of up to 20,000 characters and on itself. One that refuses only something rarer, such as the same word twice or an answer that starts with `Sorry`, is refused as well; name what may not be there under `must_not` instead.
 
 A `description` is allowed in any `expected.json`. Any other key is refused before a call is spent, since a misspelled one would leave its check out and let every answer pass.
 
