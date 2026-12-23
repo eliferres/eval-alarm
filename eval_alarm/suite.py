@@ -18,7 +18,7 @@ import re
 from typing import Any, TypedDict
 
 from . import scorers
-from .covers import Covered, fingerprint
+from .covers import SKIPPED_FOLDERS, Covered, fingerprint
 from .settings import DEFAULTS, EPS, AlarmSettings, Settings, SuiteError, checked
 from .strictjson import parse
 
@@ -92,6 +92,8 @@ def _template(folder: str, prompt: str) -> str:
 def _case(folder: str, name: str, template: str) -> Case:
     if not CASE_NAME.fullmatch(name):
         raise SuiteError(f"case folder {folder} needs a plain name (letters, digits, . _ -)")
+    if name in SKIPPED_FOLDERS:
+        raise SuiteError(f"case folder {folder} needs another name: no {name} folder is covered")
     text = _read_text(
         os.path.join(folder, "prompt.md"),
         f"case {folder} has no readable prompt.md",

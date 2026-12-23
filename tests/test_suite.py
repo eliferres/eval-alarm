@@ -96,6 +96,7 @@ class TestLoad(FolderCase):
             ("unjudged", b"x", None, "expected.json cannot be read (No such file or directory)"),
             ("a b", b"x", b"{}", "a b needs a plain name (letters, digits, . _ -)"),
             ("a\n", b"x", b"{}", "a\n needs a plain name (letters, digits, . _ -)"),
+            ("node_modules", b"x", b"{}", "another name: no node_modules folder is covered"),
         ):
             folder = self.root / f"suite-{name}"
             case = folder / "cases" / name
