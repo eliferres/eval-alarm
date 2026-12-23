@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Iterator
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from . import ledger
 from .settings import SuiteError
@@ -18,6 +18,17 @@ class Covered(TypedDict):
 
     dir: str
     covers: list[str]
+
+
+class Found(NamedTuple):
+    """What a covers entry leads to, by a name that starts with the entry as it is spelled.
+
+    It is a file, or a folder that was reached before, by the name that it was listed under then.
+    """
+
+    name: str
+    path: str
+    listed_as: str | None = None
 
 
 def _names(folder: str) -> tuple[set[str], set[str]]:
@@ -35,44 +46,49 @@ def _names(folder: str) -> tuple[set[str], set[str]]:
     return files, folders - SKIPPED_FOLDERS
 
 
-def _walk(folder: str, walked: set[str], above: tuple[str, ...] = ()) -> list[str]:
-    """List every file under a folder, each folder's own files first, in name order.
+def _walk(name: str, folder: str, walked: dict[str, str], linked: bool = False) -> Iterator[Found]:
+    """Yield what a folder holds, each folder's own files first, in name order.
 
     Linked folders are followed, since a skill often links shared files in and an edit there changes
-    what the model sees. No folder is walked twice, so a link can lead to nothing but files that are
-    listed already. It is then listed itself, for it can appear or disappear like a file. A folder
-    that cannot be opened raises OSError: an edit inside it would otherwise pass unseen.
+    what the model sees. No folder is walked twice, so folders that link to each other come to an
+    end. When a link leads to one again, the folder itself is yielded: that way to it can appear, go
+    or lead elsewhere. A link back up to a folder that it is in shows nothing new, and is left out.
+    A folder that cannot be opened raises OSError: an edit inside it would otherwise pass unseen.
     """
     real = os.path.realpath(folder)
-    if real in above:  # a link back to a folder that it is inside of
-        return []
-    paths = []
-    if real not in walked:
-        walked.add(real)
-        files, folders = _names(folder)
-        paths = [os.path.join(folder, name) for name in sorted(files)]
-        for name in sorted(folders):
-            paths += _walk(os.path.join(folder, name), walked, (*above, real))
-    if above and not paths and os.path.islink(folder):
-        return [folder]
-    return paths
+    if real in walked:
+        place = os.path.realpath(os.path.dirname(folder))
+        if linked and not f"{place}{os.sep}".startswith(f"{real}{os.sep}"):
+            yield Found(name, folder, walked[real])
+        return
+    walked[real] = name
+    files, folders = _names(folder)
+    for each in sorted(files):
+        yield Found(f"{name}/{each}", os.path.join(folder, each))
+    for each in sorted(folders):
+        path = os.path.join(folder, each)
+        yield from _walk(f"{name}/{each}", path, walked, linked or os.path.islink(path))
 
 
-def _files(suite: Covered, entry: str) -> Iterator[tuple[str, str]]:
-    """Yield every file under a covers entry: its path as the entry spells it, and as opened."""
+def _found(suite: Covered, entry: str) -> Iterator[Found]:
+    """Yield everything that a covers entry leads to."""
     target = os.path.join(suite["dir"], entry)
     if os.path.isfile(target):
-        yield entry, target
+        yield Found(entry, target)
     elif os.path.isdir(target):
-        for path in _walk(target, set()):
-            yield f"{entry.rstrip('/')}/{os.path.relpath(path, target)}", path
+        yield from _walk(entry.rstrip("/"), target, {})
 
 
-def _sha256(path: str) -> str:
+def _sha256(found: Found) -> str:
+    """Hash the bytes of a file, or the name that a folder was listed under before.
+
+    That name reads the same in every checkout, which the path that a link holds may not.
+    """
+    if found.listed_as is not None:
+        return hashlib.sha256(os.fsencode(found.listed_as)).hexdigest()
+    path = found.path
     if not os.path.exists(path):
         raise SuiteError(f"{path} is a link to {os.readlink(path)}, which does not exist")
-    if os.path.isdir(path):  # a link that adds no file, known by where it points
-        return hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
     digest = hashlib.sha256()
     with open(path, "rb") as file:
         while chunk := file.read(1 << 20):
@@ -99,10 +115,10 @@ def fingerprint(suite: Covered, strict: bool = True) -> dict[str, str]:
 
     prints: dict[str, str] = {}
     for entry in suite["covers"]:
-        files = [(recorded, path) for recorded, path in _files(suite, entry) if counts(path)]
-        if strict and not files:
+        found = [each for each in _found(suite, entry) if counts(each.path)]
+        if strict and not found:
             there = os.path.exists(os.path.join(suite["dir"], entry))
             why = "which holds no file to compare" if there else "which does not exist"
             raise SuiteError(f"suite {suite['dir']}: covers names {entry}, {why}")
-        prints.update((recorded, _sha256(path)) for recorded, path in files)
+        prints.update((each.name, _sha256(each)) for each in found)
     return prints

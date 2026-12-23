@@ -121,12 +121,35 @@ class TestFingerprint(FolderCase):
         again.unlink()
         self.assertEqual(self.prints(), before)
 
-    def test_a_link_to_a_folder_with_nothing_new_in_it_is_covered_as_a_link(self) -> None:
-        library = write(self.root / "library" / "tone" / "a.md", "calm").parent.parent
-        (self.skill / "tone").symlink_to(library / "tone")
+    def test_a_link_that_leads_on_through_another_counts_by_where_it_ends(self) -> None:
+        library = self.root / "library"
+        for name in ("v1", "v2"):
+            write(library / name / "a.md", name)
+            (self.skill / name).symlink_to(library / name)
+        (library / "current").symlink_to("v1")
+        (self.skill / "z").symlink_to(library / "current")
+        before = self.prints()
+        (library / "current").unlink()
+        (library / "current").symlink_to("v2")
+        after = self.prints()
+        self.assertEqual([path for path in before if before[path] != after[path]], ["../skill/z"])
+
+    def test_a_folder_in_a_linked_one_counts_again_under_its_name_there(self) -> None:
+        library = self.root / "library"
+        write(library / "tone" / "a.md", "calm")
+        (self.skill / "a").symlink_to(library / "tone")
         before = self.prints()
         (self.skill / "whole").symlink_to(library)
-        self.assertEqual(self.prints().keys() - before.keys(), {"../skill/whole"})
+        self.assertEqual(self.prints().keys() - before.keys(), {"../skill/whole/tone"})
+
+    def test_a_fingerprint_is_the_same_wherever_the_project_lies(self) -> None:
+        prints = []
+        for place in (self.root / "here", self.root / "some" / "where" / "else"):
+            tone = write(place / "skills" / "tone" / "a.md", "calm").parent
+            (place / "skills" / "z").symlink_to(tone)
+            prints.append(fingerprint({"dir": str(place), "covers": ["skills"]}))
+        self.assertEqual(list(prints[0]), ["skills/tone/a.md", "skills/z"])
+        self.assertEqual(prints[0], prints[1])
 
     def test_a_link_to_the_state_folder_is_left_out(self) -> None:
         before = self.prints()
@@ -153,12 +176,13 @@ class TestFingerprint(FolderCase):
         (self.skill / "refs" / "up").symlink_to(self.skill)
         self.assertEqual(self.outside(), before)
 
-    def test_folders_that_link_to_each_other_do_not_loop(self) -> None:
-        write(self.root / "shared" / "tone.md", "calm")
-        (self.skill / "shared").symlink_to(self.root / "shared")
-        (self.root / "shared" / "skill").symlink_to(self.skill)
+    def test_folders_that_link_to_each_other_do_not_loop_and_both_links_count(self) -> None:
+        shared = write(self.root / "skill-shared" / "tone.md", "calm").parent
+        (self.skill / "shared").symlink_to(shared)
         paths = ["../skill/SKILL.md", "../skill/refs/a.md", "../skill/shared/tone.md"]
         self.assertEqual(self.outside(), [*paths, "../notes.md"])
+        (shared / "skill").symlink_to(self.skill)
+        self.assertEqual(self.outside(), [*paths, "../skill/shared/skill", "../notes.md"])
 
     def test_a_folder_that_cannot_be_opened_is_an_error(self) -> None:
         locked = self.skill / "private"

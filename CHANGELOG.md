@@ -32,7 +32,7 @@ All notable changes to this project are documented in this file. The format is b
 - A run goes on and is recorded when its output is closed (`| head`) or cannot show a character. Before, it stopped part way and was lost.
 - A covered folder that cannot be opened is an error. Before, it was skipped and `verify` passed.
 - An edit saved while a run starts is sent to the model or reported by `verify`. Before, it could be neither.
-- `verify` notices when a second link to a covered folder appears or goes. A suite with such a link reads as stale until it is scored once more.
+- `verify` notices when a second link to a covered folder appears, goes or leads elsewhere. A suite with such a link reads as stale until it is scored once more.
 - A move of exactly the margin raises no alarm. Before, rounding could raise one.
 - A pattern that refuses some answers, such as `^.{0,280}$` or `^\D*$`, can be used. Before, it was refused as one that matches any answer.
 - Two suites that cover the folder they share no longer make each other stale with every run.
