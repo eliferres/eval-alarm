@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -9,7 +10,7 @@ from pathlib import Path
 from helpers import FAKE_MODEL, NOW, FolderCase, make_suite, write
 
 from eval_alarm import ledger, runner
-from eval_alarm.suite import SuiteError, load
+from eval_alarm.suite import Suite, SuiteError, load
 
 
 class RunnerCase(FolderCase):
@@ -135,6 +136,21 @@ class TestRun(RunnerCase):
         ]
         self.assertEqual(list(record["covers"]), ["../prompts/p.md", *cases, "suite.json"])
 
+    def test_a_history_kept_elsewhere_is_made_by_the_first_run(self) -> None:
+        self.answer("positive", "negative")
+        folder, history = make_suite(self.root), self.root / "history"
+        history.mkdir()
+        Path(folder, "results.jsonl").symlink_to(history / "sentiment.jsonl")
+        self.run_suites(folder, runs=1)
+        self.assertEqual(ledger.read_results(str(history / "sentiment.jsonl"))[0][0]["mean"], 1.0)
+
+    def test_a_folder_whose_name_is_not_utf8_has_a_place_for_its_answers(self) -> None:
+        # Not every system can make such a folder, so only its name is used.
+        where = os.fsdecode(b"/evals of caf\xe9/sentiment")
+        suite: Suite = {**load(make_suite(self.root)), "dir": where}
+        made = runner._answers_folder(suite, NOW)
+        self.assertRegex(made.parent.name, r"^sentiment-[0-9a-f]{8}$")
+
 
 class TestBudget(RunnerCase):
     def test_the_whole_plan_is_checked_before_anything_starts(self) -> None:
@@ -192,18 +208,53 @@ class TestBudget(RunnerCase):
             with self.subTest(dry=dry), self.assertRaises(ledger.OverBudget):
                 self.run_suites(folder, runs=10**12, dry=dry)
 
+    def assert_costs_nothing(self, folder: Path) -> None:
+        """A run must be refused for its results before anything is spent."""
+        with self.assertRaises(SuiteError) as caught:
+            self.run_suites(str(folder))
+        words = "results.jsonl cannot be written, so the run could not be recorded"
+        self.assertEqual(str(caught.exception), f"{folder}/{words}")
+        self.assertEqual(self.reserved(), [])
+
     def test_nothing_is_spent_on_a_run_that_could_not_be_recorded(self) -> None:
         folder = Path(make_suite(self.root))
         results = write(folder / "results.jsonl", "")
-        for locked in (results, folder):
-            mode = locked.stat().st_mode
-            locked.chmod(0o444 if locked is results else 0o555)
-            with self.subTest(locked.name), self.assertRaises(SuiteError) as caught:
-                self.run_suites(str(folder))
-            words = f"{results} cannot be written, so the run could not be recorded"
-            self.assertEqual(str(caught.exception), words)
-            locked.chmod(mode)
-            results.unlink(missing_ok=True)
+        for mode in (0o444, 0o222):  # a record is added by a file that is open for both
+            results.chmod(mode)
+            with self.subTest(f"{mode:o}"):
+                self.assert_costs_nothing(folder)
+        results.unlink()
+        folder.chmod(0o555)
+        self.assert_costs_nothing(folder)
+        folder.chmod(0o755)
+
+    def test_nothing_is_spent_when_the_results_are_no_file_that_can_be_made(self) -> None:
+        folder = Path(make_suite(self.root))
+        results = folder / "results.jsonl"
+        full, shut, gone = (self.root / name for name in ("full", "shut", "gone"))
+        full.mkdir(mode=0o555)
+        shut.mkdir(mode=0o666)
+        elsewhere = [folder / "results.jsonl" for folder in (full, shut, gone)]
+        for target in (*elsewhere, results, Path(os.devnull)):
+            results.symlink_to(target)
+            with self.subTest(target):
+                self.assert_costs_nothing(folder)
+            results.unlink()
+        results.mkdir()
+        self.assert_costs_nothing(folder)
+
+    def test_nothing_is_spent_when_there_is_no_place_for_the_answers(self) -> None:
+        folder = make_suite(self.root)
+        (self.state / "answers").mkdir(parents=True)
+        (self.state / "answers").chmod(0o555)
+        with self.assertRaises(PermissionError):
+            self.run_suites(folder)
+        self.assertEqual(self.reserved(), [])
+
+    def test_a_run_refused_by_the_budget_leaves_no_folder_behind(self) -> None:
+        with self.assertRaises(ledger.OverBudget):
+            self.run_suites(make_suite(self.root), budget=3)
+        self.assertFalse((self.state / "answers").exists())
         self.assertEqual(self.reserved(), [])
 
 

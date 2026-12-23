@@ -122,7 +122,7 @@ def _answers_folder(suite: Suite, started: datetime) -> Path:
     """Make a new folder for the answers of one run."""
     # The folder name alone is not unique (two projects can both have an evals/smoke), so a short
     # hash of the suite's real path keeps their answers apart.
-    where = hashlib.sha256(os.path.realpath(suite["dir"]).encode()).hexdigest()[:8]
+    where = hashlib.sha256(os.fsencode(os.path.realpath(suite["dir"]))).hexdigest()[:8]
     parent = Path(ledger.state_dir(), "answers", f"{suite['name']}-{where}")
     stamp = started.strftime("%Y%m%dT%H%M%S%fZ")
     folder, again = parent / stamp, 1
@@ -164,14 +164,13 @@ def _spread(scores: Iterable[Sequence[float]]) -> float | None:
     return _mean([max(of_case) - min(of_case) for of_case in scores if len(of_case) > 1])
 
 
-def _run_suite(plan: Plan, started: datetime, say: Say) -> RunRecord:
+def _run_suite(plan: Plan, answers: Path, started: datetime, say: Say) -> RunRecord:
     """Make every planned call, and append what they scored to the suite's results.
 
     A failed call is recorded with its reason and kept out of the mean and the spread: an outage is
     not a worse prompt.
     """
     suite, settings = plan.suite, plan.settings
-    answers = _answers_folder(suite, started)
     width = max(len(case["name"]) for case in suite["cases"])
     reads: list[Read] = []
     scores: dict[str, list[float]] = {}
@@ -223,17 +222,31 @@ def _show(plans: Sequence[Plan], budget: int, now: datetime, say: Say) -> None:
     say("fits; nothing was started (dry run)")
 
 
-def _reserve(plans: Sequence[Plan], budget: int, now: datetime) -> int:
-    """Reserve every call of the plans; nothing is spent on a run that could not be recorded."""
+def _takes_a_record(results: str) -> bool:
+    """Tell whether a line can be added to a results file, or the file be made."""
+    real = os.path.realpath(results)  # a link may keep the history in another folder
+    if os.path.lexists(real):
+        return os.path.isfile(real) and os.access(real, os.R_OK | os.W_OK)
+    return os.access(os.path.dirname(real), os.W_OK | os.X_OK)
+
+
+def _reserve(plans: Sequence[Plan], budget: int, now: datetime) -> tuple[list[Path], int]:
+    """Make a folder for the answers to every plan, then reserve its calls.
+
+    The reservation comes last: nothing is spent on a run that could not start or be recorded.
+    """
     for plan in plans:
         results = ledger.results_path(plan.suite["dir"])
-        if not os.access(results if os.path.exists(results) else plan.suite["dir"], os.W_OK):
+        if not _takes_a_record(results):
             raise SuiteError(f"{results} cannot be written, so the run could not be recorded")
     path = ledger.budget_path()
     need = sum(plan.need for plan in plans)
-    if need > budget:  # it can never fit, and may be too big to write out
-        raise ledger.OverBudget(ledger.budget_used(path, now), need, budget)
-    return ledger.reserve(path, [call for plan in plans for call in plan.calls()], budget, now)
+    used = ledger.budget_used(path, now)
+    if used + need > budget:  # found before a folder is made, and before a list too big to hold
+        raise ledger.OverBudget(used, need, budget)
+    folders = [_answers_folder(plan.suite, now) for plan in plans]
+    calls = [call for plan in plans for call in plan.calls()]
+    return folders, ledger.reserve(path, calls, budget, now)
 
 
 def run_all(  # noqa: PLR0913, PLR0917  (each is one choice of the command line)
@@ -247,10 +260,10 @@ def run_all(  # noqa: PLR0913, PLR0917  (each is one choice of the command line)
     if dry:
         _show(plans, budget, now, say)
         return []
-    used = _reserve(plans, budget, now)
+    folders, used = _reserve(plans, budget, now)
     records = []
-    for plan in plans:
-        record = _run_suite(plan, now, say)
+    for plan, answers in zip(plans, folders):
+        record = _run_suite(plan, answers, now, say)
         say(_summary(record))
         records.append(record)
     say(f"budget: {used} of {budget} model calls used in the last 7 days")
