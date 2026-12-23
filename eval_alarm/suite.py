@@ -13,8 +13,10 @@ directory the command is started from.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 from typing import Any, TypedDict
 
 from . import scorers
@@ -45,10 +47,17 @@ class Suite(Covered):
     warnings: list[str]
 
 
+def _read(path: str) -> str:
+    """Read a UTF-8 file as it is, line ends included."""
+    if stat.S_ISFIFO(os.stat(path).st_mode):  # opening one waits until something writes to it
+        raise OSError(errno.EINVAL, "Is a named pipe")
+    with open(path, encoding="utf-8", newline="") as file:
+        return file.read()
+
+
 def _read_json(path: str) -> Any:
     try:
-        with open(path, encoding="utf-8") as file:
-            return parse(file.read())
+        return parse(_read(path))
     except OSError as error:
         raise SuiteError(f"{path} cannot be read ({error.strerror})") from None
     except ValueError as error:
@@ -56,14 +65,13 @@ def _read_json(path: str) -> Any:
 
 
 def _read_text(path: str, unreadable: str, garbled: str) -> str:
-    """Read a UTF-8 file; the two messages say what is wrong when it cannot be read as one."""
+    """Read a text; the two messages say what is wrong when it cannot be read as UTF-8."""
     try:
-        with open(path, encoding="utf-8") as file:
-            return file.read()
-    except OSError:
-        raise SuiteError(unreadable) from None
+        return _read(path)
     except UnicodeDecodeError:
         raise SuiteError(garbled) from None
+    except (OSError, ValueError):  # a NUL character in the path is a ValueError
+        raise SuiteError(unreadable) from None
 
 
 def _settings(config: str) -> Settings:

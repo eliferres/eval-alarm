@@ -51,6 +51,7 @@ class TestLoad(FolderCase):
             ("../plain.md", "suite.json: prompt ../plain.md has no {{case}} placeholder"),
             ("../latin.md", "suite.json: prompt ../latin.md is not UTF-8 text"),
             ("../gone.md", "suite.json: prompt ../gone.md cannot be read"),
+            ("../a\0b.md", "suite.json: prompt ../a\0b.md cannot be read"),
         ):
             with self.subTest(prompt):
                 self.assert_refused(make_suite(self.root, settings={"prompt": prompt}), words)
@@ -107,6 +108,30 @@ class TestLoad(FolderCase):
             with self.subTest(name):
                 self.assert_refused(str(folder), os.path.join("cases", name))
                 self.assert_refused(str(folder), words)
+
+    def test_a_pipe_in_place_of_a_file_is_refused_and_not_waited_for(self) -> None:
+        write(self.root / "p.md", "{{case}}")
+        folder = Path(make_suite(self.root, settings={"prompt": "../p.md"}))
+        case = folder / "cases" / "praise"
+        for path, words in (
+            (case / "prompt.md", "praise has no readable prompt.md"),
+            (case / "expected.json", "expected.json cannot be read (Is a named pipe)"),
+            (self.root / "p.md", "suite.json: prompt ../p.md cannot be read"),
+            (folder / "suite.json", "suite.json cannot be read (Is a named pipe)"),
+        ):
+            kept = path.read_text(encoding="utf-8")
+            path.unlink()
+            os.mkfifo(path)
+            with self.subTest(path.name):
+                self.assert_refused(str(folder), words)
+            path.unlink()
+            write(path, kept)
+
+    def test_a_prompt_is_taken_as_it_is_with_its_line_ends(self) -> None:
+        folder = make_suite(self.root)
+        text = "one\r\ntwo\rthree\n\n"
+        Path(folder, "cases", "praise", "prompt.md").write_bytes(text.encode())
+        self.assertEqual(load(folder)["cases"][0]["prompt"], text)
 
     def test_margins_finer_than_one_answer_are_warned_about(self) -> None:
         # 2 cases x 3 runs: one answer moves the mean by 1/6, and one case's spread moves the
